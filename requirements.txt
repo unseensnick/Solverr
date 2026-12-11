@@ -13,9 +13,9 @@ xvfbwrapper==0.2.37; platform_system != "Windows"
 # Only required for Windows
 pefile==2024.8.26; platform_system == "Windows"
 # Stealth engine (Camoufox + playwright-captcha), mirrors Byparr's stack
-playwright==1.60.*
+playwright==1.66.*
 playwright-captcha==0.1.*
 # Pinned exactly: this package carries the patched Firefox (it pins
 # invisible-core in turn), so a bad bump breaks solving while the build stays
 # green. Published releases only, never the git head.
-invisible-playwright==0.7.2
+invisible-playwright==0.63.1
