@@ -47,7 +47,7 @@ jobs:
           fi
 
       - name: Install parse-changelog
-        uses: taiki-e/install-action@82853118809adb42e887a62bfb2e5c838fc3683c # parse-changelog
+        uses: taiki-e/install-action@0adb8a01259f3c0304159030e8a2305ca7f4c234 # parse-changelog
 
       - name: Prepare release body
         env:
