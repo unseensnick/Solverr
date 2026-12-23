@@ -4,6 +4,12 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+### Fixes
+
+- **A failed POST through the stealth engine no longer writes the form's values, passwords included, to the log.**
+- **The stealth engine now fails when a site's response is corrupted, instead of returning the browser's error page as a success.**
+- **Repeated POSTs in a stealth session to a hostname that does not exist now fail within about 10 seconds instead of using up `maxTimeout`.**
+
 ## [1.9.3]
 
 ### Fixes

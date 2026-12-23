@@ -100,6 +100,8 @@ class World:
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
     # times shows its own error page instead and lets driver.get return.
     unreachable: bool = False
+    # The navigation settles without an error, on the browser's own error page.
+    error_page: bool = False
     # Times the stealth engine waited for a POST's form page to be left behind.
     left_form: int = 0
 
@@ -351,6 +353,8 @@ class _PlaywrightPage:
         return self.world.html
 
     async def query_selector(self, selector):
+        if "aboutNetError" in selector:
+            return object() if self.world.error_page else None
         return object() if self.world.has(selector) else None
 
     def locator(self, selector):

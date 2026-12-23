@@ -38,6 +38,11 @@ from sessions import SessionStore
 # request's maxTimeout via asyncio.wait_for in _do_solve.
 _NETWORKIDLE_MS = 5000
 
+# The form page is built here and loads in under a tenth of a second. In a
+# session's reused tab, a repeated POST to a hostname that does not exist left it
+# loading for good, so it does not get the whole maxTimeout.
+_FORM_LOAD_MS = 10000
+
 # What disableMedia blocks. Playwright names resource types, Chrome matches URL
 # patterns (_MEDIA_BLOCK_URLS there), and both spell out the same three kinds:
 # one request option cannot mean different things on the two engines.
@@ -104,6 +109,9 @@ _RELOAD_ROOM_SECONDS = 8
 # How a goto fails when the page it was leaving navigates by itself: the first
 # when the other document lands first, the second when this one is cancelled.
 _INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
+
+# Only Firefox's own network error page links this stylesheet.
+_ERROR_PAGE_SELECTOR = 'link[href="chrome://global/skin/aboutNetError.css"]'
 
 # playwright-captcha logs each failed click attempt at ERROR, which is expected
 # and harmless for non-interactive interstitials (no checkbox to click). We handle
@@ -450,8 +458,14 @@ class StealthEngine(Engine):
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
-                await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                  wait_until="domcontentloaded", timeout=0)
+                try:
+                    await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
+                                      wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
+                except Exception as e:
+                    # The library's message quotes the form, field values included,
+                    # and this one is logged.
+                    reason = next((sign for sign in _INTERRUPTED if sign in str(e)), type(e).__name__)
+                    raise Exception(f"The POST form could not be submitted: {reason}") from None
                 # The form page is a loaded document too, so a load state alone is
                 # met before the submit has gone anywhere and a slow answer left
                 # the form itself to be returned as the page.
@@ -602,6 +616,8 @@ class StealthEngine(Engine):
             else:
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
+
+            await self._raise_on_error_page(page)
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -790,6 +806,19 @@ class StealthEngine(Engine):
         """
         await asyncio.sleep(_CHALLENGE_CONFIRM_SECONDS)
         return (await self._detect_settled(page))[0] != "challenge"
+
+    async def _raise_on_error_page(self, page) -> None:
+        """Fail when Firefox is showing its own error page instead of the site's.
+
+        Some failed loads raise nothing: measured, a response whose encoding is
+        corrupt, and a POST to a port Firefox refuses to open.
+        """
+        try:
+            failed = await page.query_selector(_ERROR_PAGE_SELECTOR)
+        except Exception:
+            return
+        if failed:
+            raise Exception("Navigation failed: Firefox error page")
 
     async def _is_interstitial(self, page) -> bool:
         """Whether a full-page challenge's own markup is on the page.

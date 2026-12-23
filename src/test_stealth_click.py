@@ -373,6 +373,24 @@ class ReloadingThePage(unittest.TestCase):
             StealthHarness().solve(world, timeout=1.0, method=method, postData="a=b")
         return world, str(caught.exception)
 
+    def test_the_browsers_own_error_page_is_not_a_result(self):
+        for method in ("GET", "POST"):
+            with self.subTest(method=method), self.assertRaises(Exception) as caught:
+                StealthHarness().solve(World(error_page=True), method=method, postData="a=b")
+            self.assertIn("Navigation failed", str(caught.exception))
+
+    def test_a_form_that_never_loads_fails_without_quoting_its_fields(self):
+        async def goto(_page, url, timeout=0, **_kwargs):
+            if not timeout:
+                raise AssertionError("the form page was given no time limit")
+            raise stealth_engine.PlaywrightTimeoutError(f'Page.goto: Timeout, navigating to "{url}"')
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto):
+            with self.assertRaises(Exception) as caught:
+                StealthHarness().solve(World(), timeout=1.0, method="POST", postData="pw=hunter2")
+        self.assertEqual("The POST form could not be submitted: TimeoutError", str(caught.exception))
+        self.assertNotIn("hunter2", str(caught.exception))
+
     def test_a_stuck_solve_navigates_again(self):
         for method in ("GET", "POST"):
             with self.subTest(method=method):
