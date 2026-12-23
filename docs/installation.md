@@ -7,7 +7,7 @@ Solverr runs as a Docker container. The image already contains both browsers it 
 ## What you need
 
 - **Docker**, with Docker Compose. On Windows and macOS that is [Docker Desktop](https://docs.docker.com/get-docker/); on Linux, the Docker Engine and its Compose plugin.
-- **About 2.3 GB of disk** for the image.
+- **About 2 GB of disk** for the image, or about 3 GB where Docker also keeps the compressed copy.
 - **Memory to spare.** Every browser Solverr opens uses a lot of it. [How it works](how-it-works.md#sessions) explains when a browser stays open and how Solverr closes the ones nobody is using.
 
 ## Run it with Docker Compose

@@ -9,7 +9,7 @@ FlareSolverr fork with two solving engines and automatic fallback. Cloudflare/DD
 ## Commands
 
 ```bash
-docker compose up -d --build         # build + run (image bundles both browsers, ~2.3 GB)
+docker compose up -d --build         # build + run (image bundles both browsers, ~2 GB)
 docker logs -f solverr               # logs (set LOG_LEVEL=debug for more)
 PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src   # browser-free suite, seconds; CI runs it
 bash .githooks/tests/run.sh          # the git hooks still reject what they claim to
