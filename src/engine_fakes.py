@@ -100,6 +100,8 @@ class World:
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
     # times shows its own error page instead and lets driver.get return.
     unreachable: bool = False
+    # The navigation settles without an error, on the browser's own error page.
+    error_page: bool = False
     # Times the stealth engine waited for a POST's form page to be left behind.
     left_form: int = 0
 
@@ -353,7 +355,7 @@ class _PlaywrightPage:
 
     async def query_selector(self, selector):
         if "aboutNetError" in selector:
-            return object() if self.error_page else None
+            return object() if self.world.error_page or self.error_page else None
         return object() if self.world.has(selector) else None
 
     def locator(self, selector):
@@ -375,7 +377,9 @@ class _PlaywrightPage:
 
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its data: page for the target."""
-        assert not matches("data:text/html,form") and matches(self.url)
+        assert not matches("data:text/html,form")
+        if not matches(self.url):
+            raise Exception("NS_BINDING_ABORTED")  # answered with nothing to show
         self.world.left_form += 1
         if self.world.unreachable:
             # Nothing is raised: the browser's error page is all there is to see.
@@ -455,6 +459,9 @@ class _RouteRequest:
 
 
 class _Request:
+    # The last document of a POST solve, unless a redirect turned it into a GET.
+    method = "POST"
+
     def __init__(self, page, navigation=True):
         self.headers = {"user-agent": page.world.user_agent}
         self._navigation = navigation

@@ -17,7 +17,7 @@ Solverr answers the same API as [FlareSolverr](https://github.com/FlareSolverr/F
 Solverr has two browsers inside it, called engines:
 
 - **`chrome`** is the default. It is FlareSolverr's approach: [Selenium](https://www.selenium.dev) and [undetected-chromedriver](https://github.com/ultrafunkamsterdam/undetected-chromedriver) driving a real Chromium. It is fast, and it clears most sites.
-- **`stealth`** is [Byparr](https://github.com/ThePhaseless/Byparr)'s approach: [Camoufox](https://github.com/daijro/camoufox), a Firefox build that disguises itself at the source-code level, which clicks the challenge for you. Byparr's stack also includes [playwright-captcha](https://github.com/techinz/playwright-captcha). It clears the newer Cloudflare Turnstile and managed challenges that the Chromium engine gives up on. Cloudflare sometimes serves it a checkbox that cannot be ticked, so a full-page challenge that has not cleared after 12 seconds is loaded again, POST data included, when at least 8 seconds are left.
+- **`stealth`** is [Byparr](https://github.com/ThePhaseless/Byparr)'s approach: [Camoufox](https://github.com/daijro/camoufox), a Firefox build that disguises itself at the source-code level, which clicks the challenge for you. Byparr's stack also includes [playwright-captcha](https://github.com/techinz/playwright-captcha). It clears the newer Cloudflare Turnstile and managed challenges that the Chromium engine gives up on. Cloudflare sometimes serves it a checkbox that cannot be ticked, so a full-page challenge that has not cleared after 12 seconds is loaded again when at least 8 seconds are left. A POST the challenge stopped is sent again; one the site already accepted is not.
 
 ## Fallback: trying the other engine
 

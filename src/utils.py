@@ -61,6 +61,17 @@ def get_current_platform() -> str:
     return PLATFORM_VERSION
 
 
+def _proxy_switch(server: str) -> str:
+    """The --proxy-server argument, in a form undetected_chromedriver leaves alone.
+
+    It drops any argument containing "headless", which sent every request
+    straight to the site, and reads a language or a profile path out of the
+    other two. Chrome ignores the case of a host name.
+    """
+    return '--proxy-server=' + re.sub('headless|lang|user-data-dir',
+                                      lambda word: word[0].upper(), server)
+
+
 def create_proxy_extension(proxy: dict) -> str:
     parsed_url = urllib.parse.urlparse(proxy['url'])
     scheme = parsed_url.scheme
@@ -217,6 +228,12 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     if USER_AGENT is not None:
         options.add_argument('--user-agent=%s' % USER_AGENT)
 
+    if proxy and 'url' in proxy:
+        # WebRTC otherwise sends UDP around the proxy, and hands the page itself
+        # the real address. The older --force-webrtc-ip-handling-policy spelling
+        # was measured to do nothing on Chromium 156.
+        options.add_argument('--webrtc-ip-handling-policy=disable_non_proxied_udp')
+
     proxy_extension_dir = None
     if proxy and all(key in proxy for key in ['url', 'username', 'password']):
         proxy_extension_dir = create_proxy_extension(proxy)
@@ -225,12 +242,12 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
         # extension sent traffic direct and reported success, where this way it
         # meets the proxy's 407. Host and port only: argv is readable.
         parsed_proxy = urllib.parse.urlparse(proxy['url'])
-        options.add_argument('--proxy-server=%s://%s' % (
-            parsed_proxy.scheme, parsed_proxy.netloc.rsplit('@', 1)[-1]))
+        options.add_argument(_proxy_switch('%s://%s' % (
+            parsed_proxy.scheme, parsed_proxy.netloc.rsplit('@', 1)[-1])))
     elif proxy and 'url' in proxy:
         proxy_url = proxy['url']
         logging.debug("Using webdriver proxy: %s", redact.proxy_url(proxy_url))
-        options.add_argument('--proxy-server=%s' % proxy_url)
+        options.add_argument(_proxy_switch(proxy_url))
 
     # Everything from here on is inside the try because the extension directory
     # holds the proxy username and password in plaintext, and every step below

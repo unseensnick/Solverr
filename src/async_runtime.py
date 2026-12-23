@@ -13,9 +13,22 @@ import threading
 from concurrent.futures import TimeoutError as FuturesTimeout
 
 
+def _log_uncollected(_loop, context):
+    """Report an error no caller was left to receive, without its message.
+
+    A solve cancelled at its deadline leaves the library's pending call behind,
+    and when that fails later asyncio logs the error. For a POST its message
+    quotes the whole form, field values included.
+    """
+    error = context.get("exception")
+    logging.warning("uncollected stealth loop error: %s",
+                    type(error).__name__ if error else context.get("message"))
+
+
 class AsyncRuntime:
     def __init__(self):
         self._loop = asyncio.new_event_loop()
+        self._loop.set_exception_handler(_log_uncollected)
         self._thread = threading.Thread(target=self._run, name="stealth-loop", daemon=True)
         self._thread.start()
 

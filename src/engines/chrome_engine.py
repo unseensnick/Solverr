@@ -39,7 +39,7 @@ import utils
 from detection import CHALLENGE_TITLES, CHALLENGE_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html
+from postform import build_post_html, require_an_answer
 
 # One CSS list rather than a selector-by-selector sweep, so the wait below is
 # bounded once no matter how long TURNSTILE_SELECTORS grows.
@@ -223,6 +223,7 @@ class ChromeEngine(Engine):
                       pipeline.Step.SET_COOKIES: set_cookies},
                      kernel=pipeline.approach, req=req)
         _raise_on_error_page(driver)
+        require_an_answer(method, driver.current_url)
 
         # After the cookie reload, not before it: the reload replaces the document,
         # so a token resolved first described a page that no longer exists by the
@@ -342,6 +343,7 @@ def _raise_on_error_page(driver: WebDriver) -> None:
     try:
         location = driver.execute_script("return location.href") or ""
     except Exception:
+        logging.debug("could not check for an error page", exc_info=True)
         return
     if location.startswith("chrome-error://"):
         code = re.search(r"net::ERR_[A-Z_]+|ERR_[A-Z_]+", driver.page_source or "")

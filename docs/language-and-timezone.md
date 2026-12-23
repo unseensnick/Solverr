@@ -78,7 +78,7 @@ To use your own services on a connection without a proxy, list them in `GEO_IP_L
 - answer with nothing but the IP address, as plain text. `https://ifconfig.co/ip` works; its JSON form does not.
 - answer quickly. All the services share one 15-second limit per lookup, so one of yours that hangs uses up time the built-in ones would have had.
 
-The stealth engine also looks up the IP address every time it starts a browser, with or without a proxy, to give the browser's WebRTC the right address. That happens even when `BROWSER_GEO` or both halves are set. It uses the same services, and none of them answering does not stop the browser from starting. Two things do stop it, and Solverr then uses Chrome unless `ENGINE_FALLBACK` is off:
+The stealth engine also looks up the IP address every time it starts a browser, with or without a proxy. Neither engine lets a website use WebRTC to go around the proxy. That happens even when `BROWSER_GEO` or both halves are set. It uses the same services, and none of them answering does not stop the browser from starting. Two things do stop it, and Solverr then uses Chrome unless `ENGINE_FALLBACK` is off:
 
 - A proxy that refuses connections to an IP address. Solverr cannot look up the address through such a proxy either, so set `BROWSER_GEO` to the proxy's country.
 - No proxy, and only IPv6 services answering. That is a machine without IPv4, or one where every IPv4 service is failing at that moment.

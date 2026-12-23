@@ -35,12 +35,21 @@ from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html
+from postform import build_post_html, require_an_answer
 from sessions import SessionStore
 
 # Best-effort settle waits are bounded; the hard navigation cap comes from the
 # request's maxTimeout via asyncio.wait_for in _do_solve.
 _NETWORKIDLE_MS = 5000
+
+# The form page is built here and loads in under a tenth of a second. In a
+# session's reused tab, a repeated POST to a hostname that does not exist left it
+# loading for good, so it does not get the whole maxTimeout.
+_FORM_LOAD_MS = 10000
+
+# How long a page may still take to appear once the browser has dropped the
+# submitted request. One that is only being replaced appears at once.
+_NO_PAGE_SECONDS = 2.0
 
 # What disableMedia blocks. Playwright names resource types, Chrome matches URL
 # patterns (_MEDIA_BLOCK_URLS there), and both spell out the same three kinds:
@@ -236,8 +245,8 @@ class StealthContext:
             timezone=timezone,
             # Concrete rather than "auto" so this browser and Chrome get the
             # same country, and so the library resolves no language of its own.
-            # It still looks up the exit IP on every launch, for the WebRTC
-            # address, and a service that does not answer is non-fatal there.
+            # It still looks up the exit IP on every launch, and a service that
+            # does not answer is non-fatal there.
             locale=language,
             # Firefox renders application/json in a built-in viewer, so
             # page.content() would hand back the viewer's markup instead of the
@@ -253,7 +262,10 @@ class StealthContext:
                          # With it, a widget on a 3D-transformed page is never
                          # drawn, so no press can solve it.
                          "fission.autostart": False,
-                         "fission.webContentIsolationStrategy": 0},
+                         "fission.webContentIsolationStrategy": 0,
+                         # WebRTC otherwise sends UDP straight to any server a
+                         # page names, which shows that server the real address.
+                         "media.peerconnection.ice.proxy_only": self.proxy_config is not None},
         )
         # The library re-measures the exit before the first context, and every
         # two minutes after, and refuses to go on if the address changed. A
@@ -476,29 +488,70 @@ class StealthEngine(Engine):
             target.on("response", remember_main_response)
             instrumented.append((target, block_handler, remember_main_response))
 
+        async def submit_form(target):
+            """Submit the POST and wait for the site's answer to replace the form.
+
+            An answer with no page in it, a 204 or a download, never does, and
+            this library then waits on without an error. What it does report is
+            the request being dropped, or the download.
+            """
+            def give_up(request=None):
+                try:
+                    ours = request is None or (request.is_navigation_request()
+                                               and request.frame is target.main_frame)
+                    if ours and target.url.startswith("data:"):
+                        limit.reschedule(asyncio.get_running_loop().time() + _NO_PAGE_SECONDS)
+                except Exception:
+                    logging.debug("could not classify a dropped request", exc_info=True)
+
+            def downloaded(_download):
+                give_up()
+
+            try:
+                async with asyncio.timeout(None) as limit:
+                    # Before the form loads, because it submits itself at once.
+                    target.on("requestfailed", give_up)
+                    target.on("download", downloaded)
+                    try:
+                        await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
+                                          wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
+                    except Exception as e:
+                        # The answer may arrive before the form page has finished
+                        # loading. Any other message quotes the form, field values
+                        # included, and is logged.
+                        if not any(sign in str(e) for sign in _INTERRUPTED):
+                            raise Exception(
+                                f"The POST form could not be submitted: {type(e).__name__}") from None
+                    # The form page is a loaded document too, so a load state alone is
+                    # met before the submit has gone anywhere and a slow answer left
+                    # the form itself to be returned as the page.
+                    await target.wait_for_url(lambda url: not url.startswith("data:"),
+                                              wait_until="commit", timeout=0)
+            except TimeoutError:
+                require_an_answer(method, target.url)
+            finally:
+                target.remove_listener("requestfailed", give_up)
+                target.remove_listener("download", downloaded)
+
         async def navigate(target, wait_until="domcontentloaded"):
             # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
-                try:
-                    await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                      wait_until="domcontentloaded", timeout=0)
-                except Exception as e:
-                    # The answer arrived before the form page had finished loading.
-                    if not any(sign in str(e) for sign in _INTERRUPTED):
-                        raise
-                # The form page is a loaded document too, so a load state alone is
-                # met before the submit has gone anywhere and a slow answer left
-                # the form itself to be returned as the page.
-                await target.wait_for_url(lambda url: not url.startswith("data:"),
-                                          wait_until="commit", timeout=0)
+                await submit_form(target)
                 try:
                     await target.wait_for_load_state("domcontentloaded", timeout=_NETWORKIDLE_MS)
                 except PlaywrightTimeoutError:
                     logging.debug("post-submit load wait timed out")
             else:
-                await target.goto(req.url, wait_until=wait_until, timeout=0)
+                try:
+                    await target.goto(req.url, wait_until=wait_until, timeout=0)
+                except Exception as e:
+                    # An earlier POST's form still loading in this session is
+                    # quoted here, field values included.
+                    if '"data:' not in str(e):
+                        raise
+                    raise Exception(f"Navigation failed: {_INTERRUPTED[0]}") from None
 
         async def reload(deadline):
             """Load the challenged page again, giving up quietly at the deadline."""
@@ -506,7 +559,14 @@ class StealthEngine(Engine):
                 try:
                     # "commit", because a challenge page was measured holding
                     # domcontentloaded back for as long as it stayed unsolved.
-                    await navigate(page, wait_until="commit")
+                    if method == "POST" and main_response is not None \
+                            and main_response.request.method != "POST":
+                        # The site took the form and sent the browser on, so only
+                        # the page it led to is stuck. Submitting again would
+                        # place the same order twice.
+                        await page.goto(page.url, wait_until="commit", timeout=0)
+                    else:
+                        await navigate(page, wait_until="commit")
                 except Exception as e:
                     # The old page cleared just as it was being replaced.
                     if not any(sign in str(e) for sign in _INTERRUPTED):
@@ -636,10 +696,15 @@ class StealthEngine(Engine):
                 logging.info("Challenge solved!")
                 message = "Challenge solved!"
             else:
+                if method == "POST":
+                    # navigate() stops waiting early because a challenge page can
+                    # hold this state back; the site's own page is waited for.
+                    await page.wait_for_load_state("domcontentloaded", timeout=0)
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
 
             await self._raise_on_error_page(page)
+            require_an_answer(method, page.url)
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -832,12 +897,14 @@ class StealthEngine(Engine):
     async def _raise_on_error_page(self, page) -> None:
         """Fail when Firefox is showing its own error page instead of the site's.
 
-        A POST is submitted by a form after goto() has returned, and this library
-        version ends the wait for it quietly on the error page.
+        Some failed loads raise nothing: measured, a response whose encoding is
+        corrupt, and a POST to a port Firefox refuses to open. This library
+        version also ends the wait for any failed POST quietly on that page.
         """
         try:
             failed = await page.query_selector(_ERROR_PAGE_SELECTOR)
         except Exception:
+            logging.debug("could not check for an error page", exc_info=True)
             return
         if failed:
             raise Exception("Navigation failed: Firefox error page")
