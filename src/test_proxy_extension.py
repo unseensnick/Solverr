@@ -135,6 +135,12 @@ def _launch_flags():
     return seen['args']
 
 
+class NoProxyTest(unittest.TestCase):
+
+    def test_webrtc_is_left_alone(self):
+        self.assertFalse([a for a in _launch_flags() if 'webrtc' in a])
+
+
 class ExtensionLoadTest(unittest.TestCase):
     """An authenticated proxy is in force before the browser is handed over.
 
@@ -186,6 +192,20 @@ class ExtensionLoadTest(unittest.TestCase):
         driver = _TargetsDriver([[self.WORKER]])
         self.launch(lambda options=None, **kwargs: driver.opened(options))
         self.assertIn('--proxy-server=http://p:1', driver.arguments)
+
+    def test_webrtc_may_not_go_around_the_proxy(self):
+        plain = {"url": "http://p:1"}
+        for proxy in (plain, {**plain, "username": "u", "password": "p"}):
+            with self.subTest(proxy=proxy):
+                seen = []
+
+                def chrome(options=None, **_kwargs):
+                    seen.extend(options.arguments)
+                    raise RuntimeError("not launching a browser in a test")
+
+                with self.assertRaises(RuntimeError):
+                    self.launch(chrome, proxy)
+                self.assertIn('--webrtc-ip-handling-policy=disable_non_proxied_udp', seen)
 
     def test_credentials_in_the_url_stay_off_the_command_line(self):
         driver = _TargetsDriver([[self.WORKER]])

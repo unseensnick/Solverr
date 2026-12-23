@@ -217,6 +217,12 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     if USER_AGENT is not None:
         options.add_argument('--user-agent=%s' % USER_AGENT)
 
+    if proxy and 'url' in proxy:
+        # WebRTC otherwise sends UDP around the proxy, and hands the page itself
+        # the real address. The older --force-webrtc-ip-handling-policy spelling
+        # was measured to do nothing on Chromium 156.
+        options.add_argument('--webrtc-ip-handling-policy=disable_non_proxied_udp')
+
     proxy_extension_dir = None
     if proxy and all(key in proxy for key in ['url', 'username', 'password']):
         proxy_extension_dir = create_proxy_extension(proxy)

@@ -229,8 +229,8 @@ class StealthContext:
             timezone=timezone,
             # Concrete rather than "auto" so this browser and Chrome get the
             # same country, and so the library resolves no language of its own.
-            # Behind a proxy it still looks up the exit IP on every launch, for
-            # the WebRTC address, which is non-fatal there.
+            # Behind a proxy it still looks up the exit IP on every launch, which
+            # is non-fatal there.
             locale=language,
             # Firefox renders application/json in a built-in viewer, so
             # page.content() would hand back the viewer's markup instead of the
@@ -241,7 +241,10 @@ class StealthContext:
             # goto() with "interrupted by another navigation" before any solving
             # starts. Chrome loads the same http:// URL and solves it.
             extra_prefs={"devtools.jsonview.enabled": False,
-                         "dom.security.https_first": False},
+                         "dom.security.https_first": False,
+                         # WebRTC otherwise sends UDP straight to any server a
+                         # page names, which shows that server the real address.
+                         "media.peerconnection.ice.proxy_only": self.proxy_config is not None},
         )
         self.browser = await self._ip.__aenter__()
         self.context = await self.browser.new_context()
