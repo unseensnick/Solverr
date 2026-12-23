@@ -376,7 +376,9 @@ class _PlaywrightPage:
 
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its data: page for the target."""
-        assert not matches("data:text/html,form") and matches(self.url)
+        assert not matches("data:text/html,form")
+        if not matches(self.url):
+            raise Exception("NS_BINDING_ABORTED")  # answered with nothing to show
         self.world.left_form += 1
         if self.world.unreachable:
             raise Exception("NS_ERROR_CONNECTION_REFUSED")

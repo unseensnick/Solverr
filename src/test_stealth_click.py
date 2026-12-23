@@ -413,6 +413,36 @@ class ReloadingThePage(unittest.TestCase):
             with self.subTest(error=error):
                 self.assertIn("Challenge still present", self.solve(goto=goto)[1])
 
+    def test_a_resubmitted_form_answered_with_no_page_is_not_a_result(self):
+        async def wait_for_url(page, _matches, **_kwargs):
+            if len(page.world.navigations) > 1:
+                page.world.final_url = "data:text/html;charset=utf-8,<form>"
+                page.world.challenged_for = 0
+                raise Exception("NS_BINDING_ABORTED")
+
+        self.assertIn("without a page", self.solve(method="POST", wait_for_url=wait_for_url)[1])
+
+    def test_a_posts_answer_is_read_only_once_it_has_all_arrived(self):
+        waits = []
+
+        async def wait_for_load_state(_page, state=None, timeout=None):
+            waits.append((state, timeout))
+            if timeout:
+                raise stealth_engine.PlaywrightTimeoutError("still arriving")
+
+        with patch.object(engine_fakes._PlaywrightPage, "wait_for_load_state", wait_for_load_state):
+            StealthHarness().solve(World(), method="POST", postData="a=b")
+        self.assertEqual(waits[-1], ("domcontentloaded", 0))
+
+    def test_an_error_never_quotes_a_form_left_by_an_earlier_request(self):
+        async def goto(_page, _url, **_kwargs):
+            raise Exception('Page.goto: interrupted by another navigation to "data:text/html,<input value=hunter2>"')
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(World())
+        self.assertNotIn("hunter2", str(caught.exception))
+
     def test_a_reload_that_fails_is_reported(self):
         # Waiting on would read the browser's own error page as a cleared challenge.
         real = engine_fakes._PlaywrightPage.goto

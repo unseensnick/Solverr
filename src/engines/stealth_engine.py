@@ -31,7 +31,7 @@ from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html
+from postform import build_post_html, require_an_answer
 from sessions import SessionStore
 
 # Best-effort settle waits are bounded; the hard navigation cap comes from the
@@ -479,7 +479,14 @@ class StealthEngine(Engine):
                 except PlaywrightTimeoutError:
                     logging.debug("post-submit load wait timed out")
             else:
-                await target.goto(req.url, wait_until=wait_until, timeout=0)
+                try:
+                    await target.goto(req.url, wait_until=wait_until, timeout=0)
+                except Exception as e:
+                    # An earlier POST's form still loading in this session is
+                    # quoted here, field values included.
+                    if '"data:' not in str(e):
+                        raise
+                    raise Exception(f"Navigation failed: {_INTERRUPTED[0]}") from None
 
         async def reload(deadline):
             """Load the challenged page again, giving up quietly at the deadline."""
@@ -617,10 +624,15 @@ class StealthEngine(Engine):
                 logging.info("Challenge solved!")
                 message = "Challenge solved!"
             else:
+                if method == "POST":
+                    # navigate() stops waiting early because a challenge page can
+                    # hold this state back; the site's own page is waited for.
+                    await page.wait_for_load_state("domcontentloaded", timeout=0)
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
 
             await self._raise_on_error_page(page)
+            require_an_answer(method, page.url)
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -819,6 +831,7 @@ class StealthEngine(Engine):
         try:
             failed = await page.query_selector(_ERROR_PAGE_SELECTOR)
         except Exception:
+            logging.debug("could not check for an error page", exc_info=True)
             return
         if failed:
             raise Exception("Navigation failed: Firefox error page")

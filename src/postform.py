@@ -31,6 +31,16 @@ def _attr(text: str) -> str:
     return quote(escape(text, quote=True))
 
 
+def require_an_answer(method: str, url: str) -> None:
+    """Fail when a submitted form is still the page being shown.
+
+    A 204 or a download answers without a page, which leaves the browser on the
+    form, and the form would be returned as the site's page.
+    """
+    if method == "POST" and url.startswith("data:"):
+        raise Exception("The site answered the POST without a page")
+
+
 def build_post_html(url: str, post_data: str) -> str:
     post_form = f'<form id="hackForm" action="{_attr(url)}" method="POST">'
     query_string = post_data if post_data and post_data[0] != '?' else post_data[1:] if post_data else ''
