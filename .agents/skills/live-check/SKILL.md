@@ -45,7 +45,7 @@ Scope it to what changed; run the whole thing before a release. Live testers tha
 | Interstitial, `engine: stealth` | The Camoufox path clears, and how fast relative to Chrome. |
 | Interstitial, repeated N times | Reliability, not luck. Report the tally. |
 | A Turnstile widget, `engine: stealth` | The click path fills `cf-turnstile-response`. Solving is proven by the token, never by the solver returning quietly. |
-| A PDF URL, `engine: stealth` | `solution.contentType` is `application/pdf` and the base64 body starts `%PDF`. |
+| A PDF URL, `engine: stealth` | `solution.contentType` is `application/pdf` and the body, which is base64, starts `JVBERi` (`%PDF` once decoded). |
 | Any solve, both engines | `solution.cookies` key sets match: `expiry`, absent for session cookies. |
 | Passthrough, if touched | The body arrives with the right `Content-Type`, and a root-relative path routes to the default mirror. |
 

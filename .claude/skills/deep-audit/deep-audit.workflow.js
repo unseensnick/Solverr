@@ -412,7 +412,9 @@ async function verifyMediums(batch) {
   const out = await agent(`${skepticPreamble(batch.map(f => f.file))}\n\nYour check, for each finding: ${CHECKS.code} ${CHECKS.ruled}\n\nReturn one verdict per finding, keyed by its index.\n\n${batch.map((f, i) => `Finding ${i}:\n${subjectOf(f)}`).join('\n\n')}`, {
     label: `verify:batch:${batch[0].surface}`.slice(0, 80), phase: 'Verify', schema: BATCH_VERDICT, effort: 'medium',
   }).catch(() => null)
-  return batch.map((f, i) => settle(f, out ? out.verdicts.filter(v => v.index === i) : [], true))
+  const settled = batch.map((f, i) => settle(f, out ? out.verdicts.filter(v => v.index === i) : [], true))
+  // One reviewer raised it to high, and a high needs the two independent checks every other high gets.
+  return parallel(settled.map(f => () => (f.survives && f.severity === 'high' ? verifyHigh(f) : f)))
 }
 
 function groupBySurface(fs) {
@@ -474,7 +476,12 @@ if (!QUICK) {
     }))
     const more = collect(await parallel(gapTasks.map(t => () => runTask(t))), coverage)
     found = found.concat(more)
-    const fresh = dedupe(more).filter(f => !deduped.some(o => sameFinding(o, f)))
+    // A repeat that is graded higher, or was run this time, replaces the weaker finding instead of being dropped.
+    const isStronger = (f, o) => RANK[f.severity] > RANK[o.severity] || (f.evidence === 'executed' && o.evidence !== 'executed')
+    const fresh = dedupe(more).filter(f => deduped.every(o => !sameFinding(o, f) || isStronger(f, o)))
+    const isReplaced = o => fresh.some(f => sameFinding(o, f))
+    verified = verified.filter(o => !isReplaced(o))
+    unverified = unverified.filter(o => !isReplaced(o))
     const again = await verifyAll(fresh)
     verified = verified.concat(again.verified)
     unverified = unverified.concat(again.unverified)
@@ -488,6 +495,7 @@ if (A.mutate) {
   mutation = await agent(`You work in a throwaway git worktree of the Solverr repo, so edits here never reach the owner's tree. Find the tests added in ${RANGE} (git diff ${RANGE} -- 'src/test_*.py', then the new test methods in those files) and pick up to five, preferring these suspects:\n${suspects.join('\n') || '(none flagged; pick tests whose production clause is easy to isolate)'}\n\nFor each, one at a time: delete or neutralise the production clause the test claims to pin, run only that test from the worktree root using ${SUITE} with the module filename as discovery pattern and -k <Class>.<test_method>, record red or green, restore the file with git checkout -- <file>, and move on. Python runs only through uv. Never run src/tests.py, which needs a browser. A test that stays green with its clause deleted is a confirmed finding with evidence "executed". If a test cannot run, report that rather than guessing.`, {
     label: 'mutate', phase: 'Mutate', isolation: 'worktree', schema: FINDINGS,
   }).catch(() => null)
+  if (!mutation) coverage.push({ lens: 'mutation', target: 'new tests', status: 'failed', findings: 0, searched: '' })
 }
 
 if (budget.total && budget.remaining() === 0) log('the token cap was reached; tasks that could not start are reported as failed')
@@ -497,15 +505,18 @@ unverified.push(...incompleteReviews)
 for (const f of incompleteReviews) {
   coverage.push({ lens: 'verification', target: `${f.file}:${f.line}`, status: 'failed', findings: 0, searched: 'missing reviewer verdict' })
 }
-const confirmed = verified.filter(v => v.survives).sort((a, b) => RANK[b.severity] - RANK[a.severity])
+// Nobody ran a traced high, so it goes in its own list until someone reproduces it.
+const tracedHighs = verified.filter(v => v.survives && v.severity === 'high' && v.evidence !== 'executed')
+const confirmed = verified.filter(v => v.survives && !tracedHighs.includes(v)).sort((a, b) => RANK[b.severity] - RANK[a.severity])
 return {
   mode: QUICK ? 'quick' : 'full',
   confirmed,
+  tracedHighs,
   unverified,
   mutationFindings: mutation ? mutation.findings : [],
   mutationSearched: mutation ? mutation.searched : '',
   refuted: verified.filter(v => !v.survives && !v.unverifiable).map(v => ({ title: v.title, file: v.file, line: v.line, lenses: v.lenses, reasons: v.verdicts.filter(x => x.refuted).map(x => x.reason), unverifiable: !!v.unverifiable })),
   coverage,
   gaps: gapList,
-  counts: { tasks: tasks.length, rawFindings: found.length, verified: verified.length - incompleteReviews.length, confirmed: confirmed.length, unverified: unverified.length },
+  counts: { tasks: tasks.length, rawFindings: found.length, verified: verified.length - incompleteReviews.length, confirmed: confirmed.length, tracedHighs: tracedHighs.length, unverified: unverified.length },
 }

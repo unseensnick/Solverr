@@ -30,7 +30,7 @@ Flag anything in the block that could surprise an existing client, and make sure
 
 Stop and report rather than continuing if any of these fail:
 
-1. `git status` is clean apart from what you are about to commit, and the branch is `main`.
+1. `git status` is clean apart from what you are about to commit, and the branch is a feature branch: an open one the release rides along with, or a new `chore/release-<version>` cut from an up-to-date `main`.
 2. The whole browser-free suite passes using the local command in `CLAUDE.md`.
 3. Run the compile check in `CLAUDE.md` from the repository root.
 4. `[Unreleased]` actually has entries. An empty block means there is nothing to release.
@@ -44,14 +44,15 @@ Stop and report rather than continuing if any of these fail:
 3. Bump the `"version"` field in the `/v1` response example in `docs/api.md`. It is easy to miss because nothing fails without it: the docs simply keep advertising the previous release. Check with `grep -n '"version"' docs/api.md`, which should return exactly one line and it should read the version being cut. This was missed on the 1.5.0 cut.
 4. Commit as `chore(release): <version>`, holding those three edits and nothing else.
 
-## Step 4: Push, then tag
+## Step 4: Merge, then tag
 
-Confirm with the owner first. Then:
+Confirm with the owner before each push. Nothing is pushed to `main`, and the owner merges.
 
-1. `git push origin main`. Verify with `git ls-remote origin refs/heads/main` that the remote head is your commit. The tag must point at commits that already exist on the remote.
-2. `git tag v<version> && git push origin v<version>`, then verify with `git ls-remote --tags origin`.
+1. Push the feature branch, open its pull request, and stop until the owner says it is merged.
+2. `git fetch origin`, then check that the release commit is on `main` (`git merge-base --is-ancestor <commit> origin/main`) and that CI on `main` is green.
+3. Tag that commit, not the merge: `git tag v<version> <commit> && git push origin v<version>`, then verify with `git ls-remote --tags origin`.
 
-If the push is not a fast-forward, stop. Do not force. Report the divergence.
+If the commit is not on `main`, stop and report it. Never tag a commit that is not there.
 
 ## Step 5: Verify the publication
 

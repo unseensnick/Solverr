@@ -41,7 +41,7 @@ Solverr has no authentication, and exposing it is the deployer's job (`security.
 ## Secrets and logging
 
 - Never log `PROXY_PASSWORD`, `CAPTCHA_API_KEY`, or returned cookies (`cf_clearance`, `__ddg2_`). Once `flaresolverr.py` or `config.env_proxy` has filled in the proxy, the dict carries the password, so logging `req.proxy`, a `proxy_config`, or a whole request is the same leak.
-- `controller_v1_endpoint` logs the whole request at INFO and the whole response at DEBUG, through `redact.request` and `redact.body`. Flag a field or shape that gets past them, and any new line that logs a request, a proxy or a URL without `redact`.
+- `controller_v1_endpoint` logs the whole request at INFO and the whole response at DEBUG, through `redact.request` and `redact.response`. Flag a field or shape that gets past them, and any new line that logs a request, a proxy or a URL without `redact`.
 - Exception text reaches both the response and the error log as `"Error: " + str(e)`. An exception built from a credentialed proxy URL or a cookie value leaks it to both.
 - `LOG_HTML=true` (`utils.get_config_log_html`) dumps page HTML and stays off by default.
 - Hardcoded credentials or API keys.
