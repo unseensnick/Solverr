@@ -867,8 +867,13 @@ class StealthEngine(Engine):
         box = await self._widget_box(page)
         if box is None:
             return False
-        await page.mouse.click(box["x"] + _TURNSTILE_CHECKBOX_X,
-                               box["y"] + box["height"] / 2)
+        try:
+            await page.mouse.click(box["x"] + _TURNSTILE_CHECKBOX_X,
+                                   box["y"] + box["height"] / 2)
+        except Exception as e:
+            # A page that clears while it is being pressed never answers the press.
+            # Whether it cleared is for the next look to say.
+            logging.debug("the checkbox press was not answered: %s", e)
         return True
 
     async def _widget_box(self, page):

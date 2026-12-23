@@ -229,6 +229,19 @@ class ChallengeWait(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await wait_until_cleared(page))
 
     @fast_clock
+    async def test_a_page_that_clears_under_the_click_is_solved(self):
+        # The page leaves while the press is still being delivered.
+        page = FakePage([INTERSTITIAL], container_box=CHECKBOX_ROW)
+
+        async def click(_x, _y):
+            page._rounds = [CLEARED]
+            raise Exception("Mouse.click: the page did not handle mouse event 40 within 5 s")
+
+        page.mouse.click = click
+
+        self.assertTrue(await wait_until_cleared(page))
+
+    @fast_clock
     async def test_a_marker_vanishing_between_rounds_is_not_a_solved_challenge(self):
         page = FakePage([CHALLENGED, CLEARED, CHALLENGED])
 
