@@ -9,6 +9,7 @@ Guards two regressions:
 """
 import glob
 import os
+import re
 import unittest
 
 import detection
@@ -52,6 +53,13 @@ class TestChallengeVerdict(unittest.TestCase):
         undetected = [os.path.basename(p) for p in _challenge_samples()
                       if not detection.looks_like_challenge_html(_read(p))]
         self.assertEqual(undetected, [])
+
+    def test_the_2026_page_carries_a_full_page_marker(self):
+        # Its element ids are random, so only the script it loads tells it from
+        # a site's own widget.
+        page = _read(os.path.join(_SAMPLES_DIR, 'cloudflare_managed_2026_v1.html'))
+        sources = [re.search(r'src\*="([^"]+)"', s) for s in detection.INTERSTITIAL_SELECTORS]
+        self.assertTrue(any(m and m.group(1) in page for m in sources))
 
     def test_samples_are_present(self):
         self.assertNotEqual(_challenge_samples(), [])

@@ -7,12 +7,15 @@ called solved, and that an already-answered widget is left alone.
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_stealth_click
 """
 import asyncio
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pipeline
-from detection import ACCESS_DENIED_TITLES, TURNSTILE_SELECTORS
+from detection import ACCESS_DENIED_TITLES, INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
+import engine_fakes
+from engine_fakes import StealthHarness, World
 from engines import stealth_engine
 from engines.stealth_engine import StealthEngine
 
@@ -286,6 +289,134 @@ class ChallengeWait(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StuckInterstitial(unittest.IsolatedAsyncioTestCase):
+    """Cloudflare sometimes serves a checkbox no press can tick; loading the page
+    again is what clears it."""
+
+    def setUp(self):
+        clock = patch.multiple("engines.stealth_engine", _CHALLENGE_CONFIRM_SECONDS=0.01,
+                               _POLL_SECONDS=0.01, _STUCK_SECONDS=0.1, _RELOAD_ROOM_SECONDS=0.05)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.reloads = []
+
+    async def wait(self, page, budget, reload=None):
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+
+        async def counted(_deadline):
+            self.reloads.append(loop.time() - started)
+            if reload is not None:
+                await reload()
+        return await engine()._wait_until_cleared(page, started + budget, counted)
+
+    async def test_a_page_that_never_clears_is_loaded_again(self):
+        page = FakePage([INTERSTITIAL], container_box=CHECKBOX_ROW)
+
+        async def clears():
+            page._rounds = [CLEARED]
+
+        self.assertTrue(await self.wait(page, 5, clears))
+        self.assertEqual(len(self.reloads), 1)
+
+    async def test_the_new_page_is_pressed_without_waiting_out_the_old_cooldown(self):
+        page = FakePage([INTERSTITIAL], container_box=CHECKBOX_ROW)
+
+        await self.wait(page, 0.25)
+
+        self.assertEqual(len(page.mouse.clicks), 2)
+
+    async def test_each_page_gets_twice_as_long_as_the_one_before(self):
+        # A slow site must not be cut off at the same point every time.
+        page = FakePage([INTERSTITIAL])
+
+        await self.wait(page, 0.65)
+
+        self.assertEqual(len(self.reloads), 2)
+        self.assertGreaterEqual(self.reloads[1] - self.reloads[0], 0.2)
+
+    async def test_an_answered_challenge_is_left_to_submit(self):
+        # The token is on its way to the site; a reload would throw it away.
+        page = FakePage([INTERSTITIAL], token="answered")
+
+        self.assertFalse(await self.wait(page, 0.3))
+        self.assertEqual(self.reloads, [])
+
+    async def test_a_page_is_not_reloaded_without_time_left_to_solve_it(self):
+        page = FakePage([INTERSTITIAL])
+
+        self.assertFalse(await self.wait(page, 0.13))
+        self.assertEqual(self.reloads, [])
+
+    async def test_a_sites_own_widget_is_never_reloaded(self):
+        page = FakePage([WIDGET], container_box=CHECKBOX_ROW)
+
+        self.assertFalse(await self.wait(page, 0.3))
+        self.assertEqual(self.reloads, [])
+
+
+class ReloadingThePage(unittest.TestCase):
+    """The reload the solve hands to the wait, through the whole stealth solve."""
+
+    def solve(self, method="GET", **page):
+        world = World(title="Vent litt ...", challenged_for=10 ** 6,
+                      selectors={INTERSTITIAL_SELECTORS[0]})
+        for name, replacement in page.items():
+            patcher = patch.object(engine_fakes._PlaywrightPage, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with patch.multiple(stealth_engine, _POLL_SECONDS=0.01, _CHALLENGE_CONFIRM_SECONDS=0.01,
+                            _STUCK_SECONDS=0.1, _RELOAD_ROOM_SECONDS=0.05), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(world, timeout=1.0, method=method, postData="a=b")
+        return world, str(caught.exception)
+
+    def test_a_stuck_solve_navigates_again(self):
+        for method in ("GET", "POST"):
+            with self.subTest(method=method):
+                world, message = self.solve(method)
+                self.assertGreater(len(world.navigations), 1)
+                # Read before the submit lands, the form page passes for a solve.
+                self.assertEqual(world.left_form, len(world.navigations) if method == "POST" else 0)
+                self.assertIn("Challenge still present", message)
+
+    def test_a_challenge_that_clears_during_the_reload_is_not_an_error(self):
+        real = engine_fakes._PlaywrightPage.goto
+        for error in ('Navigation to "x" is interrupted by another navigation to "x"',
+                      "NS_BINDING_ABORTED"):
+            async def goto(page, *args, **kwargs):
+                again = bool(page.world.navigations)
+                await real(page, *args, **kwargs)
+                if again:
+                    raise Exception("Page.goto: " + error)
+
+            with self.subTest(error=error):
+                self.assertIn("Challenge still present", self.solve(goto=goto)[1])
+
+    def test_a_reload_that_fails_is_reported(self):
+        # Waiting on would read the browser's own error page as a cleared challenge.
+        real = engine_fakes._PlaywrightPage.goto
+
+        async def goto(page, *args, **kwargs):
+            if page.world.navigations:
+                raise Exception("Page.goto: NS_ERROR_NET_RESET")
+            await real(page, *args, **kwargs)
+
+        self.assertIn("NS_ERROR_NET_RESET", self.solve(goto=goto)[1])
+
+    def test_a_reload_that_never_answers_ends_at_the_deadline(self):
+        real = engine_fakes._PlaywrightPage.goto
+
+        async def goto(page, *args, **kwargs):
+            if page.world.navigations:
+                await asyncio.Event().wait()
+            await real(page, *args, **kwargs)
+
+        started = time.monotonic()
+        self.assertIn("Challenge still present", self.solve(goto=goto)[1])
+        self.assertLess(time.monotonic() - started, 5)
 
 
 class QueuedOnTheContext(unittest.IsolatedAsyncioTestCase):
