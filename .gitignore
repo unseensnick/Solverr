@@ -132,6 +132,9 @@ node_modules/
 CLAUDE.local.md
 Handoff.md
 
+# Codex: this machine's sandbox roots and tool paths
+.codex/config.toml
+
 # Local extension to the naming rule (never tracked: it would publish the names)
 .githooks/deny-names.local
 

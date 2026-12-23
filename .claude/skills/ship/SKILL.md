@@ -29,7 +29,7 @@ Ship the current changes: commit, push, pull request. Ask the owner with `AskUse
 ## Step 2: Stage and commit
 
 - Propose the files to stage. Never stage secrets (`.env*`, `*.pem`, `*.key`, credentials), `Handoff.md` (gitignored), `.venv/`, `__pycache__/`, or editor and OS files.
-- Run the `code-reviewer` agent on the staged diff (`git diff --cached`) before drafting the message, and show its findings with the proposal. Fix or explicitly defer each one before committing.
+- When the staged diff changes Python, the Dockerfile or `requirements.txt`, run the `code-reviewer` agent on it (`git diff --cached`) before drafting the message, and show its findings with the proposal. Fix or explicitly defer each one before committing. Skip the agent for docs-only, config-only or one-line commits: it reloads the project rules each time.
 - If the change is something a person running Solverr could notice, check that `CHANGELOG.md` has a `## [Unreleased]` entry: a bold, self-contained headline ending in `.`, `!` or `?`, with any new setting or default inside the bold text, because `release.yml` keeps only the headline. A change with no visible effect gets a plain line under `Other`; contributor tooling (`.claude/`, hooks, CI, tests) gets none. Rules: `workflow.md`, "CHANGELOG".
 - If behaviour or config changed, check that the matching user guide in `README.md` or `docs/` changed with it.
 - Draft the message against the pre-commit checklist in `.claude/rules/workflow.md`:

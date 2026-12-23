@@ -21,12 +21,7 @@ After a code change with any user-facing effect, add a bullet under `## [Unrelea
 
 ## Cutting a release (user-initiated)
 
-1. Rename `## [Unreleased]` to `## [<version>]`, and collapse any entries in it that state the same fact: a fix to something added in the same release folds into that addition's entry.
-2. Add a fresh empty `## [Unreleased]` above it.
-3. Bump `version` in `package.json` and the version in the response example in `docs/api.md` to `<version>`, and commit.
-4. Tag and push: `git tag v<version> && git push origin v<version>`.
-
-The tag triggers `release-docker.yml` (builds + pushes the ghcr image) and `release.yml` (creates the GitHub Release from the `[<version>]` section). `release.yml` can also be run manually from the Actions tab (workflow_dispatch) with the version and an optional note. Don't bump the version mid-cycle; only at release-cut.
+Only when the owner asks. The steps are in [docs/dev/release.md](../../docs/dev/release.md); read it before starting. Don't bump the version mid-cycle; only at release-cut.
 
 ## Commits & PRs
 
@@ -60,17 +55,7 @@ Inherited exception: `src/tests_sites.py` and `src/tests.py` carry a site list f
 
 ## Git hooks
 
-`.githooks/` holds the tracked copies. Activate them on a clone with:
-
-```
-git config core.hooksPath .githooks
-```
-
-- `commit-msg` rejects: a subject that is not `type(scope): summary`; a subject over 72 characters; an em dash anywhere; an AI watermark (an AI `Co-authored-by` trailer, "Generated with", the robot emoji); a bare `#N`; a domain-shaped site name or scraping vocabulary. Merge, revert, fixup and squash commits pass untouched.
-- `pre-commit` lints the lines a commit adds to `CHANGELOG.md`, `README.md`, `CONTRIBUTING.md`, `CLAUDE.md` and the user guides (`docs/*.md`, not `docs/dev/`) for the naming rule and em dashes, and the lines added to `docs/dev/*.md` for em dashes and a bare `#N` (site names are allowed there). It checks the staged `CHANGELOG.md` (CI: the checked-out one): every `[Unreleased]` entry outside `Other` needs a bold headline whose last character is `.`, `!` or `?` (a closing quote, paren or backtick may follow), and every `[Unreleased]` entry, `Other` included, is capped at 400 characters, room for the headline and one short sentence.
-- `.githooks/tests/run.sh` proves each rule above still rejects a real violation and passes a clean case. Run it after touching either hook.
-
-CI runs all of it: the Standards workflow runs the hook self-test, then `commit-msg` on every non-merge commit and `pre-commit` over the pushed range, and the Tests workflow runs the browser-free suite on every pull request. Never bypass with `--no-verify`. If a hook fires on something legitimate, fix the hook and its self-test in the same change.
+`.githooks/` holds the tracked `commit-msg` and `pre-commit` hooks, activated with `git config core.hooksPath .githooks`. What each one checks is in [docs/dev/commit-checks.md](../../docs/dev/commit-checks.md); read it when a commit is rejected and the message does not explain why. CI runs the same checks. Never bypass with `--no-verify`. If a hook fires on something legitimate, fix the hook and its self-test in the same change.
 
 ## Approach
 

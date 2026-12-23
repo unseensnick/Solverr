@@ -47,14 +47,14 @@ Review the PR itself before the code:
 
 ## Step 3: Code Review (fan out to specialists in parallel)
 
-Decide which reviewers apply by reading the diff content, not just file paths:
+Decide which reviewers apply by reading the diff content, not just file paths. Each reviewer reloads the project rules before it reads the diff, so for a diff under about 200 changed lines run `code-reviewer` alone, plus `security-reviewer` only when the diff hits its row below, unless the user asked for a full review:
 
 | Reviewer | When to include |
 |---|---|
 | `code-reviewer` | Always. Universal correctness pass. |
-| `security-reviewer` | Auth, input handling, queries, tokens, session management, file path construction, SQL or HTML or template strings. |
-| `performance-reviewer` | Endpoints, DB queries, loops over collections, caching, connection management. Skip for pure-docs, config-only, or static-asset diffs. |
-| `doc-reviewer` | `.md` changes, significant docstring or JSDoc changes, API docs. |
+| `security-reviewer` | `/v1` or passthrough input, URL and proxy handling, `postform.py`, logging and `redact.py`, cookies and tokens, credentials on disk, a new listener or a default flipped on. |
+| `performance-reviewer` | The engines, sessions and the reaper, `budget.py`, the stealth event loop, locks, the passthrough cache. Skip for pure-docs, config-only, or static-asset diffs. |
+| `doc-reviewer` | `.md` changes, significant docstring or comment changes. |
 
 **Dispatch all applicable reviewers in PARALLEL.** Send one message that contains one `Agent` tool call per applicable reviewer (use `subagent_type` matching the reviewer name). Do NOT invoke them sequentially. Parallel dispatch cuts wall-clock time from N times the slowest review to roughly the slowest single review, with no extra token cost.
 

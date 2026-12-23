@@ -11,6 +11,8 @@
 .github/
 .githooks/
 .claude/
+.agents/
+.codex/
 .idea/
 .venv/
 **/__pycache__/
@@ -18,6 +20,7 @@
 docs/
 html_samples/
 CHANGELOG.md
+AGENTS.md
 CLAUDE.md
 Handoff.md
 README.md

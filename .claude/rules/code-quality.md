@@ -1,5 +1,9 @@
 ---
-alwaysApply: true
+paths:
+  - "**/*.py"
+  - "**/*.sh"
+  - ".github/workflows/**"
+  - "Dockerfile"
 ---
 
 # Code Quality

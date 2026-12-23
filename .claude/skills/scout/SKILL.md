@@ -1,16 +1,19 @@
 ---
 name: scout
-description: Investigate a non-trivial task, then produce the plan for it. Emits a file:line-cited findings report covering current behavior, the upstream equivalent in FlareSolverr or Byparr, the engine and event-loop constraints that bind the approach, helpers to reuse, stale docs, then a sequenced plan and any blocking open questions. Use before porting an upstream change, touching the engines or session lifecycle, or any change that crosses the controller. The point is to ground the plan in evidence, not memory. Investigates deeply and verifies adversarially by default; never edits files.
-argument-hint: "<task description> (e.g., 'port Byparr's PDF handling', 'make sessions survive a reaper race')"
+description: Investigate a non-trivial task, then produce the plan for it, or with --research answer a broad question over the codebase (test gaps, how a request flows end to end, where X happens everywhere) as a findings report with no plan. Emits a file:line-cited findings report covering current behavior, the upstream equivalent in FlareSolverr or Byparr, the engine and event-loop constraints that bind the approach, helpers to reuse, stale docs, then a sequenced plan and any blocking open questions. Use before porting an upstream change, touching the engines or session lifecycle, or any change that crosses the controller. The point is to ground the plan in evidence, not memory. Investigates by area with bounded agents, and skeptic agents try to refute the load-bearing claims; never edits files. NOT for auditing finished work (/deep-audit).
+argument-hint: "<task description> | --research <question> (e.g., 'port Byparr's PDF handling', 'make sessions survive a reaper race')"
 disable-model-invocation: false
 allowed-tools:
   - Bash(git *)
   - Bash(uv run *)
   - Glob
   - Grep
+  - Agent
 ---
 
 Investigate the task described by `$ARGUMENTS` deeply enough that the resulting plan cannot contain invented functions, stale memories, or assumed library behavior. Output is a findings report **and the plan that follows from it**. **This skill never edits files and never writes code**: it proposes, the owner approves, implementation is a separate step.
+
+**`--research <question>`** answers a broad question instead of planning one task: test gaps, how a request travels through the controller, spine and engines, where untrusted input reaches a browser, what is still written once per engine. Same steps, three differences: the areas in Step 3 are cut into 3 to 6 by surface, request flow or concern to fit the question; for a test question, Step 2 also inventories `src/test_*.py` so agents don't re-flag covered ground; and the report omits the plan section unless the owner named an implementation it feeds.
 
 ## Standing defaults (no need to ask for these)
 
@@ -27,6 +30,7 @@ Investigate the task described by `$ARGUMENTS` deeply enough that the resulting 
 - Changing the controller's engine selection, fallback, or per-host memory.
 - Changing anything that reaches the `/v1` response shape, which must stay byte-compatible.
 - Acting on a claim from memory or `Handoff.md` that names a specific file, function, or flag.
+- With `--research`: a question spanning many files, where you want coverage rather than a quick pointer.
 
 Do NOT use it for one-line tweaks, comment edits, or work inside a file you just wrote this session. If invoked for trivial work, push back once: the skill costs tokens.
 
@@ -59,18 +63,27 @@ Brief one `Agent` with `subagent_type: Explore` per area that applies, all in a 
 | Existing helpers (DRY) | Always | For every symbol the plan may add, the existing equivalent (`file:line`) or the searches run: name stem, arguments and return type, the rule it encodes, across `src/` (the spine, `detection.py`, `config.py`, `postform.py`, `utils.py`) and both upstreams. |
 | Test coverage | Behavior changes | The browser-free tests (`src/test_*.py`) versus the browser suite (`src/tests.py`). Which one can actually cover the change. |
 
+**Keep every agent's area small enough to read without compacting**: about 40 files or 6k lines at most, sized on the main thread first. Agents search recursively from `src/`, never `src/*.py`, which skips `src/engines/`.
+
 Brief each agent as a colleague who has not seen this conversation: state the goal, hand over exact paths and git commands, demand `file:line` citations, cap at ~500 words, and ask for a "things I'm uncertain about" section.
 
-## Step 4: Adversarially verify
+## Step 4: Adversarially verify, with skeptics
 
-Explore agents locate and summarize; they do not verify. Re-read the current code yourself for the claims that would most distort the plan. Typical kills:
+Explore agents locate and summarize; they do not verify. Verification runs in skeptic agents, so the main context holds verdicts instead of re-read files.
+
+Pick the claims that would most distort the plan if wrong (the load-bearing ones, every "X doesn't exist" and "nothing calls X"), including any carried in from `Handoff.md` or a memory. Group them by area, at most five per skeptic, and spawn the skeptics in parallel in one message, each `subagent_type: general-purpose` with `model: "opus"`. A skeptic gets only its claims, their citations and the deferred list, and is told:
+
+- Try to refute each claim, defaulting to refuted when the code does not plainly support it. A search that returns zero is re-run another way before it is believed.
+- Return per claim: `holds` or `refuted`, a one-line reason, and the `file:line` it rests on. Under about 300 words in all.
+
+Skip the round only when no claim is load-bearing. Typical kills:
 
 - A claim that something "doesn't exist" when it moved or was renamed.
 - A flagged problem the surrounding code already handles, or that cannot be reached.
 - A finding that is on the deferred or dead-end list from Step 2.
 - An upstream difference that is deliberate, recorded in `docs/dev/upstream-sync.md`, and not drift at all.
 
-Treat claims from `Handoff.md` and memories exactly like subagent claims. Label each surviving finding **verified** (re-read) or **reported** (cited, not re-read); anything load-bearing must be verified.
+Treat claims from `Handoff.md` and memories exactly like subagent claims. Label each surviving finding **verified** (a skeptic upheld it, or you re-read it) or **reported** (cited but not checked); anything load-bearing must be verified. When a skeptic and a finder disagree and the plan depends on it, read the cited lines yourself rather than spawning another round.
 
 ## Step 5: Synthesize the report and the plan
 
