@@ -6,13 +6,15 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Fixes
 
+- **The stealth engine now reloads a Cloudflare challenge that has not cleared after 12 seconds, instead of waiting out the whole `maxTimeout`.** It needs at least 8 seconds left to do so.
+- **A POST through the stealth engine now waits for a slow site instead of returning a blank form as a success.**
+- **A POST through the stealth engine now fails when the site cannot be reached, instead of returning the browser's error page as a success.**
 - **An image you build yourself starts again with Debian's current Chromium.**
-- **The stealth engine no longer waits out the whole `maxTimeout` on a Cloudflare page that has stopped responding; it loads the page again after 12 seconds.** Loading it again usually clears the challenge.
-- **A POST through the stealth engine now fails when the site cannot be reached, and waits for a slow site; it used to return the browser's error page or a blank form as a success.**
 
 ### Other
 
 - The image runs Python 3.15.
+- Selenium, bottle, certifi, packaging, prometheus-client, websockets and xvfbwrapper are updated.
 
 ## [1.9.2]
 
