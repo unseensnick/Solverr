@@ -46,7 +46,7 @@ Accepts both the Linux form and the language-tag form, and turns either into a t
 
 A value that is not a language is ignored, with a warning in the log, instead of being passed on. A malformed value would reach the page's `navigator.languages` and the `Accept-Language` header as it is, which stands out more than setting nothing. `C.UTF-8` is ignored for the same reason, and because it is a container default nobody chose.
 
-Whatever the language is, both engines report it the way a desktop browser does, as two entries: `de-DE` becomes `["de-DE", "de"]`.
+Both engines put your language first and add to it the way a desktop browser does. For `de-DE`, Chrome reports `["de-DE", "de"]`, and the stealth engine reports the list Firefox uses, `["de-DE", "de", "en-US", "en"]`.
 
 ### `BROWSER_TIMEZONE`
 
@@ -78,4 +78,9 @@ To use your own services on a connection without a proxy, list them in `GEO_IP_L
 - answer with nothing but the IP address, as plain text. `https://ifconfig.co/ip` works; its JSON form does not.
 - answer quickly. All the services share one 15-second limit per lookup, so one of yours that hangs uses up time the built-in ones would have had.
 
-The stealth engine also looks up the IP address every time it starts a browser, with or without a proxy, to give the browser's WebRTC the right address. That happens even when `BROWSER_GEO` or both halves are set. It uses the same services, and none of them answering does not stop the browser from starting. Two things do: a proxy that refuses connections to an address, and a machine that has IPv6 but no IPv4 and uses no proxy. The Chrome engine still works in both cases.
+The stealth engine also looks up the IP address every time it starts a browser, with or without a proxy, to give the browser's WebRTC the right address. That happens even when `BROWSER_GEO` or both halves are set. It uses the same services, and none of them answering does not stop the browser from starting. Two things do stop it, and Solverr then uses Chrome unless `ENGINE_FALLBACK` is off:
+
+- A proxy that refuses connections to an IP address. Solverr cannot look up the address through such a proxy either, so set `BROWSER_GEO` to the proxy's country.
+- No proxy, and only IPv6 services answering. That is a machine without IPv4, or one where every IPv4 service is failing at that moment.
+
+A SOCKS5 proxy that accepts UDP but never delivers it adds about 11 seconds to each start of the stealth browser.

@@ -11,6 +11,7 @@ import asyncio
 import base64
 import importlib
 import logging
+import math
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -27,6 +28,7 @@ import budget
 import config
 import geo
 import pipeline
+import redact
 import utils
 from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
@@ -230,7 +232,18 @@ class StealthContext:
             extra_prefs={"devtools.jsonview.enabled": False,
                          "dom.security.https_first": False},
         )
-        self.browser = await self._ip.__aenter__()
+        # The library re-measures the exit before the first context, and every
+        # two minutes after, and refuses to go on if the address changed. A
+        # proxy that rotates per connection changes it every time, and the zone
+        # and language here follow the country, not the address.
+        self._ip._ultimo_controllo_uscita = math.inf
+        try:
+            self.browser = await self._ip.__aenter__()
+        except TimeoutError:
+            raise
+        except Exception as e:
+            # Its messages quote the proxy and the lookup services in full.
+            raise Exception(redact.library_error(e, self.proxy_config)) from None
         self.context = await self.browser.new_context()
         self.page = await self.context.new_page()
         # Capture the UA now, on the blank page: challenge pages set a strict CSP

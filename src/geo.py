@@ -12,9 +12,8 @@ Solverr resolves them here instead: once per proxy, cached, never fatal, and the
 same pair goes to both engines. They travel together because the pairing is what
 a site checks, and the library says so itself: a language falling back to en-US
 while the timezone still resolves is the cross-field inconsistency the timezone
-check exists to catch. Handing the library concrete values also returns it before
-its own fatal branch, so a solve can no longer fail because an IP-echo endpoint
-was unreachable.
+check exists to catch. Handing the library concrete values also means a launch
+no longer fails because no IP-echo endpoint answered.
 
 That costs one exit lookup, which answers both halves, and the answer is cached
 here afterwards, so it is one lookup per exit rather than per request.
@@ -49,6 +48,24 @@ _FAILURE_CACHE_SECONDS = 60
 # What the language falls back to when nothing can be resolved. Matches what
 # invisible_core itself falls back to, so the two never disagree.
 _DEFAULT_LANGUAGE = "en-US"
+
+# The majority language of each exit country, for a language worked out from the
+# IP address. From invisible_core 20.15.0 (MIT, see NOTICE), which dropped it.
+_COUNTRY_LANGUAGES = {
+    "US": "en-US", "GB": "en-GB", "CA": "en-CA", "AU": "en-AU", "NZ": "en-NZ", "IE": "en-IE",
+    "ZA": "en-ZA", "IN": "en-IN", "SG": "en-SG", "PH": "en-PH",
+    "FR": "fr-FR", "BE": "fr-BE", "LU": "fr-LU",
+    "DE": "de-DE", "AT": "de-AT", "CH": "de-CH",
+    "IT": "it-IT", "ES": "es-ES", "PT": "pt-PT", "NL": "nl-NL",
+    "SE": "sv-SE", "NO": "nb-NO", "DK": "da-DK", "FI": "fi-FI", "IS": "is-IS",
+    "PL": "pl-PL", "CZ": "cs-CZ", "SK": "sk-SK", "HU": "hu-HU", "RO": "ro-RO",
+    "GR": "el-GR", "BG": "bg-BG", "HR": "hr-HR", "RS": "sr-RS", "SI": "sl-SI",
+    "RU": "ru-RU", "UA": "uk-UA", "TR": "tr-TR", "IL": "he-IL",
+    "BR": "pt-BR", "MX": "es-MX", "AR": "es-AR", "CL": "es-CL", "CO": "es-CO", "PE": "es-PE",
+    "JP": "ja-JP", "KR": "ko-KR", "CN": "zh-CN", "TW": "zh-TW", "HK": "zh-HK",
+    "ID": "id-ID", "TH": "th-TH", "VN": "vi-VN", "MY": "ms-MY",
+    "SA": "ar-SA", "AE": "ar-AE", "EG": "ar-EG",
+}
 
 # zone1970.tab is the maintained one; zone.tab is its single-country-per-row
 # predecessor, kept as a fallback for systems that still ship only that.
@@ -142,8 +159,8 @@ def browser_identity(proxy_config: Optional[dict] = None) -> tuple:
 def accept_language(tag: str) -> str:
     """A language tag as the "tag, base" pair a desktop browser sends.
 
-    Camoufox builds this itself from `locale=`, so navigator.languages there is
-    ["de-DE", "de"]. Chrome takes whatever --accept-lang says verbatim and was
+    Camoufox builds its own list from `locale=`, the one Firefox ships for that
+    language, which starts with the same pair. Chrome takes whatever --accept-lang says verbatim and was
     reporting a single-element list, which no ordinary desktop browser does.
     """
     base = tag.split('-')[0]
@@ -456,45 +473,64 @@ def extend_lookup_urls() -> None:
 
 
 def _load_resolver():
-    """The library's prepare_session_geo, or None if unavailable.
+    """A function from a proxy config to its exit's (zone, country), or None if
+    the library is unavailable.
 
-    The boundary to the library's resolver, kept in one place so a Chrome-only
-    runtime missing the stealth stack degrades instead of failing.
+    The boundary to the library, kept in one place so a Chrome-only runtime
+    missing the stealth stack degrades instead of failing. Not its
+    `prepare_session_geo`, which also refuses exits only its own browser cannot
+    use, and whose "auto" language is drawn per address from what people in the
+    country run, so two addresses in Sweden could answer Swedish and Russian.
     """
     try:
-        from invisible_core import prepare_session_geo
-        return prepare_session_geo
-    except ModuleNotFoundError:
-        logging.debug("geo resolution unavailable, using the container defaults", exc_info=True)
+        from invisible_core import measure_exit
+        from invisible_core._geo import ip_to_country, ip_to_timezone
+        from invisible_core._geoip_db import ensure_geoip_mmdb
+    except ModuleNotFoundError as e:
+        if e.name == "invisible_core":
+            logging.debug("geo resolution unavailable, using the container defaults", exc_info=True)
+            return None
+        _warn_reshaped()
         return None
     except Exception:
-        # Installed but reshaped, which its private layout has been before.
-        # Quiet here would put every browser on the container's timezone and
-        # en-US with nothing in the log to say why.
-        logging.warning("the installed invisible_core has no usable geo resolver, so both "
-                        "browsers use TZ and en-US", exc_info=True)
+        _warn_reshaped()
         return None
+
+    def look_up(proxy_config):
+        # No STUN servers: the UDP answer is only for the stealth browser's
+        # WebRTC, and a SOCKS5 relay that drops it costs 11 seconds.
+        found = measure_exit(proxy_config, ())
+        if not found.seen:
+            raise found.seen_error
+        database = ensure_geoip_mmdb()
+        return ip_to_timezone(found.seen, database), ip_to_country(found.seen, database)
+    return look_up
+
+
+def _warn_reshaped() -> None:
+    # Installed but reshaped, which its private layout has been before. Quiet
+    # here would put every browser on the container's timezone and en-US with
+    # nothing in the log to say why.
+    logging.warning("the installed invisible_core has no usable geo resolver, so both "
+                    "browsers use TZ and en-US", exc_info=True)
 
 
 def _from_egress(proxy_config: Optional[dict], pinned_zone: Optional[str] = None,
                  pinned_language: Optional[str] = None) -> tuple:
     """(zone, language) for the egress IP; either is None if it wasn't found.
-
-    A pinned half is handed back as it is, even when the lookup fails. The zone
-    is asked for either way: given one, the library answers a failed lookup with
-    en-US, as if it were a result, and prints the services it tried.
+    A pinned half is handed back as it is, even when the lookup fails.
 
     Swallows everything on purpose: this is the difference between a browser
-    that launches with a slightly wrong timezone and no browser at all. The
-    library raises for the zone behind a proxy, and a proxy endpoint without a
-    port raises before any request is made.
+    that launches with a slightly wrong timezone and no browser at all. A lookup
+    no service answered raises, and a proxy endpoint without a port raises
+    before any request is made.
     """
-    prepare = _load_resolver()
-    if prepare is None:
+    look_up = _load_resolver()
+    if look_up is None:
         return pinned_zone, pinned_language
 
     try:
-        session = prepare("", proxy_config, pinned_language or "auto")
+        zone, country = look_up(proxy_config)
     except Exception as e:
         # Server only, never the dict, and redacted: a proxy URL can carry its
         # own password in the userinfo, and the library's message quotes back
@@ -502,12 +538,12 @@ def _from_egress(proxy_config: Optional[dict], pinned_zone: Optional[str] = None
         server = (proxy_config or {}).get("server")
         logging.warning("could not resolve a timezone for %s (%s); using %s",
                         redact.proxy_url(server) if server else "the direct connection",
-                        redact.service_urls(redact.proxy_text(str(e), proxy_config)),
+                        redact.library_error(e, proxy_config),
                         pinned_zone or container_timezone())
         return pinned_zone, pinned_language
 
-    return (pinned_zone or session.timezone or None,
-            pinned_language or session.locale.primary)
+    return (pinned_zone or zone or None,
+            pinned_language or _COUNTRY_LANGUAGES.get(country, _DEFAULT_LANGUAGE))
 
 
 def reset_cache() -> None:

@@ -56,6 +56,14 @@ distributed under.
     undetected-chromedriver, Copyright (c) UltrafunkAmsterdam
 
 ================================================================================
+invisible_core  --  https://pypi.org/project/invisible-core/
+================================================================================
+The country-to-language table in src/geo.py is taken from invisible_core 20.15.0,
+used under the MIT License.
+
+    Copyright (c) 2026 stealthfox contributors
+
+================================================================================
 byparr-proxy  --  https://github.com/guyg2232/byparr-proxy
 ================================================================================
 Solverr's optional passthrough proxy is an independent reimplementation of the

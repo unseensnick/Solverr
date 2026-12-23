@@ -112,17 +112,14 @@ class PinnedTimezoneTest(unittest.TestCase):
         resolve.assert_not_called()
 
     def test_a_pinned_zone_survives_the_language_lookup(self):
-        prepare = Mock(side_effect=_resolver())
-        with patch.object(geo, '_load_resolver', return_value=prepare):
+        with patch.object(geo, '_load_resolver', return_value=_resolver()):
             self.assertEqual(geo._from_egress(None, 'America/Chicago'), ('America/Chicago', 'de-DE'))
 
-    def test_a_pinned_language_is_not_looked_up_for_the_zone(self):
-        prepare = Mock(side_effect=_resolver(language='nb-NO'))
+    def test_a_pinned_language_survives_the_zone_lookup(self):
         with _env(LANG='de_DE.UTF-8'), \
-             patch.object(geo, '_load_resolver', return_value=prepare):
+             patch.object(geo, '_load_resolver', return_value=_resolver(country='NO')):
             self.assertEqual(geo.browser_identity(geo.proxy_to_config(PROXY)),
                              ('Europe/Berlin', 'de-DE'))
-        self.assertEqual(prepare.call_args.args[2], 'de-DE')
 
 
 class ResolvedTimezoneTest(unittest.TestCase):
@@ -228,16 +225,9 @@ class FailedResolutionCacheTest(unittest.TestCase):
             self.assertEqual(_tz(PROXY), 'Europe/Berlin')
 
 
-def _resolver(zone='Europe/Berlin', language='de-DE'):
-    """Stands in for invisible_core's prepare_session_geo: one call, both halves.
-
-    Like the library, it answers with a requested value as given and never
-    raises for a language it could not look up: it says en-US instead."""
-    def prepare(timezone, _proxy, locale):
-        tag = locale if locale != 'auto' else language
-        return types.SimpleNamespace(timezone=timezone or zone,
-                                     locale=types.SimpleNamespace(primary=tag))
-    return prepare
+def _resolver(zone='Europe/Berlin', country='DE'):
+    """Stands in for what _load_resolver returns: one lookup, (zone, country)."""
+    return lambda _proxy: (zone, country)
 
 
 class ResolutionFailureTest(unittest.TestCase):
@@ -257,13 +247,13 @@ class ResolutionFailureTest(unittest.TestCase):
              self.assertLogs(level='WARNING'):
             self.assertEqual(geo._from_egress(None, None, 'de-DE'), (None, 'de-DE'))
 
-    def test_a_failed_lookup_with_a_pinned_zone_leaks_no_service_token(self):
-        # Through the real library, which prints the failure itself, service
-        # URLs included, unless it is asked for the zone.
+    def test_a_failed_lookup_leaks_no_service_token(self):
+        # Through the real library, whose message lists every service it tried.
+        # A TLS failure quotes the path on its own, with no host in front.
         library = importlib.import_module('invisible_core._geo')
 
         def down(*_args, **_kwargs):
-            raise OSError("down")
+            raise OSError("Max retries exceeded with url: /ip?token=t0k3n (Caused by SSLError)")
 
         with patch.dict(library._NAME_ECHOES, {'v4': ('https://me:pw@echo.tld/ip?token=t0k3n',)}), \
              patch.object(library, '_http_get', down), \
@@ -284,10 +274,14 @@ class ResolutionFailureTest(unittest.TestCase):
             self.assertEqual(geo._from_egress(None), (None, None))
 
     def test_one_lookup_answers_both_halves(self):
-        prepare = Mock(side_effect=_resolver())
-        with patch.object(geo, '_load_resolver', return_value=prepare):
+        look_up = Mock(side_effect=_resolver())
+        with patch.object(geo, '_load_resolver', return_value=look_up):
             self.assertEqual(geo._from_egress(None), ('Europe/Berlin', 'de-DE'))
-        prepare.assert_called_once_with('', None, 'auto')
+        look_up.assert_called_once_with(None)
+
+    def test_a_country_without_a_listed_language_is_english(self):
+        with patch.object(geo, '_load_resolver', return_value=_resolver(country='XK')):
+            self.assertEqual(geo._from_egress(None)[1], 'en-US')
 
     def test_the_proxy_password_is_never_logged(self):
         def boom(*_args):
@@ -726,16 +720,45 @@ class LoadResolverTest(unittest.TestCase):
              self.assertLogs(level='WARNING'):
             geo._load_resolver()
 
-    def test_the_installed_library_answers_a_fully_pinned_call(self):
-        # The real function, so a changed signature or result shape fails here
-        # rather than as a warning on a deployer's first request.
+    def _look_up(self, proxy, answers):
+        """The real library's measurement over a fake network and database."""
         library = importlib.import_module('invisible_core._geo')
-        exit_ = library.Exit('198.51.100.9', '198.51.100.9', None, None, None)
-        with patch.object(library, 'measure_exit', return_value=exit_), \
+        database = importlib.import_module('invisible_core._geoip_db')
+
+        def get(url, **_kwargs):
+            for host, text in answers.items():
+                if host in url:
+                    return Mock(text=text)
+            raise OSError("no route")
+
+        record = {'country': {'iso_code': 'SE'}, 'location': {'time_zone': 'Europe/Stockholm'}}
+        with patch.object(library, '_http_get', get), \
+             patch.object(library, '_geo_record', return_value=record), \
+             patch.object(database, 'ensure_geoip_mmdb', return_value='db'), \
              self.assertNoLogs(level='WARNING'):
-            session = geo._load_resolver()('Europe/Berlin', None, 'de-DE')
-        self.assertEqual((session.timezone, session.exit.seen, session.locale.primary),
-                         ('Europe/Berlin', '198.51.100.9', 'de-DE'))
+            return geo._from_egress(proxy)
+
+    def test_the_language_follows_the_country_and_not_the_address(self):
+        # The library's own "auto" draws a language per address, so about half
+        # of these came back as en-US or ru-RU.
+        for last in range(1, 30):
+            with self.subTest(last=last):
+                self.assertEqual(self._look_up(None, {'api.ipify.org': '8.8.%d.9' % last}),
+                                 ('Europe/Stockholm', 'sv-SE'))
+
+    def test_a_host_with_only_ipv6_still_resolves(self):
+        # The library refuses to launch its browser there; Chrome has no such limit.
+        self.assertEqual(self._look_up(None, {'api6.ipify.org': '2a00:1450:4001:82a::200e'}),
+                         ('Europe/Stockholm', 'sv-SE'))
+
+    def test_a_socks_lookup_opens_no_udp_exchange(self):
+        # A relay that drops the datagrams costs 11 seconds.
+        library = importlib.import_module('invisible_core._geo')
+        with patch.object(library, 'measure_exit', wraps=library.measure_exit) as measure, \
+             patch('invisible_core.measure_exit', measure):
+            self._look_up({'server': 'socks5://proxy.tld:1080'},
+                          {'1.1.1.1': 'fl=1\nip=8.8.8.9\n'})
+        self.assertEqual(list(measure.call_args.args[1]), [])
 
     def test_a_missing_library_stays_quiet(self):
         with patch.dict(sys.modules, {'invisible_core': None}), \

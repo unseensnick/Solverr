@@ -6,7 +6,8 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Changes
 
-- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.** The stealth engine now needs a proxy that accepts connections to an IP address.
+- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
+- **The stealth engine now needs a proxy that accepts connections to an IP address; with one that does not, set `BROWSER_GEO` and use Chrome.**
 
 ### Other
 
