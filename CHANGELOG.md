@@ -7,6 +7,8 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Fixes
 
 - **An image you build yourself starts again with Debian's current Chromium.**
+- **The stealth engine no longer waits out the whole `maxTimeout` on a Cloudflare page that has stopped responding; it loads the page again after 12 seconds.** Loading it again usually clears the challenge.
+- **A POST through the stealth engine now fails when the site cannot be reached, and waits for a slow site; it used to return the browser's error page or a blank form as a success.**
 
 ### Other
 

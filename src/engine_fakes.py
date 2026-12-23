@@ -100,6 +100,8 @@ class World:
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
     # times shows its own error page instead and lets driver.get return.
     unreachable: bool = False
+    # Times the stealth engine waited for a POST's form page to be left behind.
+    left_form: int = 0
 
     def settle(self):
         """The page has had its time: a guard that redirects has done so."""
@@ -354,9 +356,11 @@ class _PlaywrightPage:
     def locator(self, selector):
         return _PlaywrightLocator(self.world, selector)
 
-    async def goto(self, *_a, **_k):
+    async def goto(self, url, **_k):
         self.world.navigations.append(1)
         if self.world.unreachable:
+            if str(url).startswith("data:"):
+                return  # the form page loads; it is the submit after it that fails
             raise Exception("Page.goto: NS_ERROR_UNKNOWN_HOST")
         for handler in self._response_handlers:
             handler(_Response(self))
@@ -365,6 +369,13 @@ class _PlaywrightPage:
             # response it saw reports this instead of the page.
             handler(_Response(self, frame=object(), navigation=False,
                               headers={"content-type": "text/html", "cf-ray": "iframe"}))
+
+    async def wait_for_url(self, matches, **_k):
+        """The auto-submitting form leaves its data: page for the target."""
+        assert not matches("data:text/html,form") and matches(self.url)
+        self.world.left_form += 1
+        if self.world.unreachable:
+            raise Exception("NS_ERROR_CONNECTION_REFUSED")
 
     async def wait_for_load_state(self, state=None, timeout=None):
         self.world.settle_waits.append((state, timeout))
