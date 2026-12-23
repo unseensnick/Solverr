@@ -90,8 +90,12 @@ class ProxyShapeTest(unittest.TestCase):
         cfg = geo.proxy_to_config({"url": "http://a:b@p:1", "username": "u", "password": "p"})
         self.assertEqual((cfg["username"], cfg["password"]), ("u", "p"))
 
-    def test_socks_means_socks5(self):
-        self.assertEqual(geo.proxy_to_config({"url": "socks://p:1"}), {"server": "socks5://p:1"})
+    def test_other_names_for_a_socks_proxy_are_understood(self):
+        # curl's names for a proxy that looks names up, which these always do.
+        for written, meant in (("socks", "socks5"), ("socks5h", "socks5"), ("socks4a", "socks4")):
+            with self.subTest(written=written):
+                self.assertEqual(geo.proxy_to_config({"url": written + "://p:1"}),
+                                 {"server": meant + "://p:1"})
 
     def test_an_address_without_a_scheme_is_http(self):
         self.assertEqual(geo.proxy_to_config({"url": "p.tld:8080"}), {"server": "http://p.tld:8080"})

@@ -11,7 +11,9 @@ Run: PYTHONPATH=src uv run --no-project python -m unittest test_session_proxy
 """
 import os
 import tempfile
+import threading
 import unittest
+import weakref
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -27,8 +29,8 @@ PROXY = {"url": "http://residential:8080"}
 
 
 def setUpModule():
-    # Inside the image the real file exists, and these tests would write to it.
-    chosen = patch.object(sessions.config, "session_marks_file", lambda: None)
+    # Inside the image the real folder exists, and these tests would write to it.
+    chosen = patch.object(sessions.config, "session_marks_folder", lambda: None)
     chosen.start()
     unittest.addModuleCleanup(chosen.stop)
 
@@ -52,7 +54,7 @@ class SessionProxy(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks_without_folder.clear()
 
     def test_a_session_records_the_proxy_it_was_built_with(self):
         session, _ = store_with(_Builder()).create("s", PROXY)
@@ -215,7 +217,7 @@ class DestroyedMidRequest(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks_without_folder.clear()
 
     def test_the_request_carries_on_with_the_proxy_of_the_session_it_got(self):
         # The id can be destroyed, and its proxy forgotten, right after.
@@ -267,7 +269,7 @@ class DestroyedMidRequest(unittest.TestCase):
         for before in (None, PROXY):
             with self.subTest(before=before):
                 sessions._PROXY_BY_ID.clear()
-                sessions._marks = None
+                sessions._marks_without_folder.clear()
                 if before:
                     sessions._remember_proxy("s", before)
                 with self.assertRaises(RuntimeError):
@@ -303,11 +305,16 @@ class AfterARestart(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.file = os.path.join(folder.name, "sessions")
+        self.folder = os.path.join(folder.name, "sessions")
         self.addCleanup(self.restart)
-        chosen = patch.object(sessions.config, "session_marks_file", lambda: self.file)
+        chosen = patch.object(sessions.config, "session_marks_folder", lambda: self.folder)
         chosen.start()
         self.addCleanup(chosen.stop)
+        # Other tests' stores stay in it until they are garbage collected, and an
+        # id open in one of them is never forgotten.
+        stores = patch.object(sessions, "_STORES", weakref.WeakSet())
+        stores.start()
+        self.addCleanup(stores.stop)
         self.restart()
         self.builder = _Builder()
         self.store = store_with(self.builder)
@@ -315,7 +322,7 @@ class AfterARestart(unittest.TestCase):
     @staticmethod
     def restart():
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks_without_folder.clear()
 
     def test_a_session_that_had_a_proxy_is_refused_instead_of_going_direct(self):
         self.store.create("s", PROXY)
@@ -326,24 +333,73 @@ class AfterARestart(unittest.TestCase):
                     store_with(self.builder).get("s", proxy=proxy)
         self.assertEqual(self.builder.proxies, [PROXY])
 
+    def test_a_folder_that_cannot_be_read_refuses_instead_of_going_direct(self):
+        with patch.object(sessions.os, "stat", side_effect=PermissionError), \
+                self.assertRaisesRegex(Exception, "cannot read"):
+            sessions.proxy_for("s", None)
+
+    def test_a_note_another_solverr_adds_meanwhile_is_kept(self):
+        makedirs = os.makedirs
+
+        def meanwhile(*args, **options):
+            makedirs(*args, **options)
+            open(os.path.join(self.folder, sessions._mark_of("theirs")), "x").close()
+
+        with patch.object(sessions.os, "makedirs", meanwhile):
+            self.store.create("mine", PROXY)
+        self.restart()
+        for name in ("mine", "theirs"):
+            with self.subTest(name), self.assertRaisesRegex(Exception, "sessions.create"):
+                sessions.proxy_for(name, None)
+
+    def test_a_slow_disk_holds_up_no_other_session(self):
+        self.store.create("open", None)
+        found = []
+        makedirs = os.makedirs
+
+        def slow(*args, **options):
+            other = threading.Thread(target=lambda: found.append(sessions.proxy_for("open", None)))
+            other.start()
+            other.join(2)
+            makedirs(*args, **options)
+
+        with patch.object(sessions.os, "makedirs", slow):
+            self.store.create("s", PROXY)
+        self.assertEqual(found, [None])
+
+    def test_creating_an_idle_session_again_keeps_its_proxy(self):
+        self.store.create("s", PROXY)
+        self.store.close(self.store.take("s"))
+        self.store.create("s", None)
+        self.assertEqual(self.builder.proxies, [PROXY, PROXY])
+
+    def test_creating_it_without_a_proxy_after_a_restart_is_refused(self):
+        self.store.create("s", PROXY)
+        self.restart()
+        with self.assertRaisesRegex(Exception, "sessions.destroy"):
+            store_with(self.builder).create("s", None)
+
+    def test_destroying_a_session_known_only_from_before_says_it_is_removed(self):
+        self.store.create("s", PROXY)
+        self.restart()
+        self.assertEqual([store_with(self.builder).destroy("s") for _ in range(2)], [True, False])
+
     def test_a_request_that_brings_the_proxy_carries_on(self):
         self.store.create("s", PROXY)
         self.restart()
         store_with(self.builder).get("s", proxy=PROXY)
         self.assertEqual(self.builder.proxies, [PROXY, PROXY])
 
-    def test_creating_or_destroying_the_session_settles_it(self):
-        for settle in (lambda store: store.create("s", None), lambda store: store.destroy("s")):
-            with self.subTest():
-                store_with(self.builder).create("s", PROXY)
-                self.restart()
-                settle(store_with(self.builder))
-                self.restart()
-                self.assertIsNone(sessions.proxy_for("s", None))
+    def test_destroying_the_session_settles_it(self):
+        self.store.create("s", PROXY)
+        self.restart()
+        store_with(self.builder).destroy("s")
+        self.assertIsNone(sessions.proxy_for("s", None))
 
     def test_a_session_on_the_configured_proxy_needs_no_mark(self):
         with patch.dict(os.environ, {"PROXY_URL": PROXY["url"]}):
-            self.store.create("s", PROXY)
+            # The same exit, written another way.
+            self.store.create("s", {"url": PROXY["url"] + "/", "username": ""})
         self.restart()
         self.assertIsNone(sessions.proxy_for("s", None))
 
@@ -368,15 +424,12 @@ class AfterARestart(unittest.TestCase):
         with self.assertRaises(Exception):
             sessions.proxy_for("s", None)
 
-    def test_the_file_holds_neither_the_name_nor_the_proxy(self):
+    def test_the_folder_holds_neither_the_name_nor_the_proxy(self):
         self.store.create("my-session", {"url": "http://residential:1", "password": "S3CRET"})
-        with open(self.file, encoding="utf-8") as kept:
-            written = kept.read()
-        self.assertEqual(len(written.split()), 1)
-        for secret in ("my-session", "residential", "S3CRET"):
-            self.assertNotIn(secret, written)
+        [note] = os.scandir(self.folder)
+        self.assertEqual((note.name, note.stat().st_size), (sessions._mark_of("my-session"), 0))
 
-    def test_the_file_keeps_to_its_limit(self):
+    def test_the_folder_keeps_to_its_limit(self):
         with patch.object(sessions, "_MARKS_KEPT", 2):
             for name in ("a", "b", "c"):
                 self.store.create(name, PROXY)
@@ -400,9 +453,9 @@ class AfterARestart(unittest.TestCase):
             flaresolverr_service._cmd_sessions_destroy(V1RequestBase({"cmd": "sessions.destroy"}))
 
     def test_a_session_whose_proxy_cannot_be_noted_is_not_started(self):
-        self.file = os.path.join(self.file, "missing", "sessions")
         for start in (lambda: self.store.create("s", PROXY), lambda: self.store.get("s", proxy=PROXY)):
-            with self.subTest(), self.assertRaisesRegex(Exception, "cannot write"):
+            with self.subTest(), patch.object(sessions.os, "makedirs", side_effect=PermissionError), \
+                    self.assertRaisesRegex(Exception, "cannot write"):
                 start()
         self.store.create("without", None)
         self.assertEqual(self.builder.proxies, [None])
@@ -410,8 +463,8 @@ class AfterARestart(unittest.TestCase):
     def test_a_session_already_noted_is_rebuilt_whatever_the_folder(self):
         self.store.create("s", PROXY)
         self.store.close(self.store.take("s"))
-        self.file = os.path.join(self.file, "missing", "sessions")
-        self.store.get("s")
+        with patch.object(sessions.os, "makedirs", side_effect=PermissionError):
+            self.store.get("s")
         self.assertEqual(self.builder.proxies, [PROXY, PROXY])
 
 
@@ -420,7 +473,7 @@ class ChromeSessionTimezone(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks_without_folder.clear()
 
     def test_the_timezone_follows_the_session_proxy(self):
         store = store_with(_Builder())

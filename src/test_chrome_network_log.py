@@ -74,14 +74,27 @@ class HeadersOfThePage(unittest.TestCase):
             get_log=lambda _kind: entries, current_window_handle="page",
             execute_cdp_cmd=lambda *_a: {"frameTree": {"frame": {"loaderId": shown}}})
         with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
-            return chrome_engine._response_headers(driver)
+            return chrome_engine._response_headers(driver, [])
+
+    def test_a_page_read_twice_still_has_the_headers_read_first(self):
+        log = [[{"message": json.dumps({"message": {
+            "method": "Network.responseReceived",
+            "params": {"type": "Document", "frameId": "page", "loaderId": "1",
+                       "response": {"headers": {"from": "page"}}}}})}], []]
+        driver = SimpleNamespace(
+            get_log=lambda _kind: log.pop(0), current_window_handle="page",
+            execute_cdp_cmd=lambda *_a: {"frameTree": {"frame": {"loaderId": "1"}}})
+        seen = []
+        with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
+            chrome_engine._response_headers(driver, seen)
+            self.assertEqual(chrome_engine._response_headers(driver, seen), {"from": "page"})
 
     def test_a_later_download_does_not_answer_for_the_page(self):
         self.assertEqual(self.headers(("page", "1", "page"), ("page", "2", "download")),
                          {"from": "page"})
 
-    def test_an_iframe_does_not_either_when_the_document_is_unknown(self):
-        self.assertEqual(self.headers(("page", "1", "page"), ("frame", "2", "iframe"), shown=None),
+    def test_an_iframe_does_not_either_when_the_document_has_none(self):
+        self.assertEqual(self.headers(("page", "1", "page"), ("frame", "2", "iframe"), shown="3"),
                          {"from": "page"})
 
 

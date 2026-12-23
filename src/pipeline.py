@@ -24,10 +24,17 @@ from enum import Enum, auto
 
 from detection import (ACCESS_DENIED_SELECTORS, CHALLENGE_SELECTORS,
                        INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS,
-                       is_challenge_title, is_denied_title)
+                       is_challenge_title, is_cloudflare_block_title, is_denied_title)
 
 BLOCKED_MESSAGE = ('Cloudflare has blocked this request. '
                    'Probably your IP is banned for this site, check in your web browser.')
+
+
+class Blocked(Exception):
+    """The page being shown is a block."""
+
+    def __init__(self):
+        super().__init__(BLOCKED_MESSAGE)
 
 
 class Step(Enum):
@@ -41,7 +48,7 @@ class Look(Enum):
     """Something only the engine can see. The order they appear in is the rule."""
     TITLE = auto()
     SELECTOR = auto()   # carries the selector to test, answers True or False
-    REDIRECTED = auto()  # whether the submitted form was answered with a redirect
+    REDIRECTED = auto()  # whether the site answered the submitted form with a redirect
 
 
 class Verdict(Enum):
@@ -93,7 +100,7 @@ def still_allowed():
     """
     title = yield Look.TITLE, None
     if (yield from _denied_by(title)):
-        raise Exception(BLOCKED_MESSAGE)
+        raise Blocked()
 
 
 def verdict(*, turnstile_is_a_challenge: bool):
@@ -152,16 +159,17 @@ def post_delivered(*, found: Verdict):
 
     Only a page Cloudflare or DDoS-GUARD put in the way of the POST says it did
     not. A challenge reached through a redirect stands behind an accepted form,
-    and a page that merely looks like one, or carries its own widget, is the
-    site's answer. Sending the form again in those cases places an order twice.
+    and a page that merely looks like one, or carries its own widget, or is titled
+    "Access denied" without naming Cloudflare, is the site's answer. Sending the form again in those cases places an order twice.
 
     Driven by `run` or `run_async` below rather than called directly.
     """
     if found is Verdict.NONE or (yield Look.REDIRECTED, None):
         return True
+    title = yield Look.TITLE, None
     if found is Verdict.DENIED:
-        return False
-    if is_challenge_title((yield Look.TITLE, None)):
+        return not is_cloudflare_block_title(title)
+    if is_challenge_title(title):
         return False
     for selector in INTERSTITIAL_SELECTORS:
         if (yield Look.SELECTOR, selector):

@@ -68,7 +68,7 @@ class FakeEngine:
         return result
 
 
-def resolve(engines, max_timeout=60000):
+def resolve(engines, max_timeout=60000, **fields):
     """Run the controller over `engines`, on a clock only they move."""
     now = [0.0]
     for engine in engines:
@@ -78,7 +78,7 @@ def resolve(engines, max_timeout=60000):
         return now[0]
 
     req = V1RequestBase({"cmd": "request.get", "url": "https://example-site.tld/",
-                         "maxTimeout": max_timeout})
+                         "maxTimeout": max_timeout, **fields})
     with patch.object(flaresolverr_service, "_engine_plan", lambda r: engines), \
          patch.object(flaresolverr_service.time, "monotonic", monotonic):
         return flaresolverr_service._resolve_challenge(req, "GET")
@@ -107,6 +107,14 @@ class SharedBudget(unittest.TestCase):
         resolve([first, second])
 
         self.assertEqual(second.granted, 10.0)
+
+    def test_a_long_wait_fits_in_the_first_engine_s_share(self):
+        for fields, granted in (({"waitInSeconds": 40}, 50.0), ({"waitInSeconds": 90}, 60.0),
+                                ({"waitInSeconds": 40, "returnOnlyCookies": True}, 30.0)):
+            with self.subTest(**fields):
+                first = FakeEngine("chrome")
+                resolve([first, FakeEngine("stealth")], **fields)
+                self.assertEqual(first.granted, granted)
 
     def test_a_quick_first_engine_leaves_the_fallback_nearly_everything(self):
         first = FakeEngine("chrome", response=CHALLENGE, spends=2.0)
@@ -304,7 +312,7 @@ class PaidEscalationBudget(unittest.TestCase):
         from engines.stealth_engine import StealthEngine
         seen = []
 
-        def fake_deadline(_started, _timeout):
+        def fake_deadline(_started, _timeout, _wait):
             return asyncio.get_running_loop().time() + room
 
         async def fake_wait(_self, _page, deadline, _reload):

@@ -7,8 +7,10 @@ called solved, and that an already-answered widget is left alone.
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_stealth_click
 """
 import asyncio
+import threading
 import time
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +20,7 @@ import engine_fakes
 from engine_fakes import StealthHarness, World
 from engines import stealth_engine
 from engines.stealth_engine import StealthEngine
-from postform import is_form_page
+from postform import form_url, is_form_page
 
 TOKEN_INPUT = TURNSTILE_SELECTORS[0]
 
@@ -374,7 +376,7 @@ class StuckInterstitial(unittest.IsolatedAsyncioTestCase):
 class ReloadingThePage(unittest.TestCase):
     """The reload the solve hands to the wait, through the whole stealth solve."""
 
-    def solve(self, method="GET", world=None, **page):
+    def solve(self, method="GET", world=None, fails=True, **page):
         world = world or World(title="Vent litt ...", challenged_for=10 ** 6,
                                selectors={INTERSTITIAL_SELECTORS[0]})
         for name, replacement in page.items():
@@ -383,9 +385,9 @@ class ReloadingThePage(unittest.TestCase):
             self.addCleanup(patcher.stop)
         with patch.multiple(stealth_engine, _POLL_SECONDS=0.01, _CHALLENGE_CONFIRM_SECONDS=0.01,
                             _STUCK_SECONDS=0.1, _RELOAD_ROOM_SECONDS=0.05), \
-                self.assertRaises(Exception) as caught:
+                self.assertRaises(Exception) if fails else nullcontext() as caught:
             StealthHarness().solve(world, timeout=1.0, method=method, postData="a=b")
-        return world, str(caught.exception)
+        return world, str(caught.exception) if fails else None
 
     def test_a_site_that_answers_before_the_form_settles_is_not_an_error(self):
         async def goto(page, url, **_kwargs):
@@ -410,7 +412,7 @@ class ReloadingThePage(unittest.TestCase):
 
             async def goto(page, _url, **_kwargs):
                 submit.frame = page.main_frame
-                page.world.final_url = "https://example-site.tld/solverr-form"
+                page.world.final_url = form_url("https://example-site.tld/")
                 handlers[event](about)
 
             async def wait_for_url(_page, _matches, **_kwargs):
@@ -482,6 +484,22 @@ class ReloadingThePage(unittest.TestCase):
         self.solve("POST", world)
         self.assertEqual(len(world.forms), 1)
 
+    def test_a_challenge_that_sends_the_form_as_it_is_reloaded_ends_the_solve(self):
+        world = World(title="Vent litt ...", challenged_for=10 ** 6, sends_on_leaving=True,
+                      selectors={INTERSTITIAL_SELECTORS[0]})
+        self.solve("POST", world)
+        self.assertEqual(len(world.forms), 1)
+
+    def test_an_answer_does_not_wait_for_a_browser_that_will_not_close(self):
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+        eng = StealthEngine.__new__(StealthEngine)
+        eng._runtime = SimpleNamespace(run=lambda *_a, **_k: stuck.wait(5))
+        started = time.monotonic()
+        with patch.object(stealth_engine, "_CLOSE_WAIT_SECONDS", 0.05):
+            eng._close_context(SimpleNamespace(close=lambda: None))
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_the_paid_solver_is_reached_through_the_browser_proxy(self):
         proxy = {"server": "http://p:1"}
         with patch.object(stealth_engine.paid_captcha, "client", side_effect=RuntimeError) as client, \
@@ -515,7 +533,7 @@ class ReloadingThePage(unittest.TestCase):
         world = World(title="Sign in", challenged_for=10 ** 6, selectors=set(TURNSTILE_SELECTORS))
         with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
                 patch.object(stealth_engine, "ClickSolver") as solver:
-            self.solve("POST", world)
+            self.solve("POST", world, fails=False)
         self.assertEqual((len(world.forms), solver.called), (1, False))
 
     def test_the_paid_solver_loads_the_page_a_redirect_led_to(self):
@@ -527,7 +545,7 @@ class ReloadingThePage(unittest.TestCase):
         with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
                 patch.object(StealthEngine, "_api_solve", AsyncMock()) as paid, \
                 patch.object(stealth_engine, "ClickSolver", solver):
-            self.solve("POST", world)
+            self.solve("POST", world, fails=False)
         self.assertEqual((len(world.forms), solver.called), (1, True))
         # Its calls take the proxy this browser is on.
         self.assertEqual(paid.call_args.args[2], {"server": "http://p:1"})
@@ -561,7 +579,8 @@ class ReloadingThePage(unittest.TestCase):
         real = engine_fakes._PlaywrightPage.goto
 
         async def goto(page, url, **kwargs):
-            loaded.append(url)
+            if url != "about:blank":
+                loaded.append(url)
             await real(page, url, **kwargs)
 
         self.solve(method="POST", goto=goto)
@@ -588,7 +607,7 @@ class ReloadingThePage(unittest.TestCase):
     def test_a_resubmitted_form_answered_with_no_page_is_not_a_result(self):
         async def wait_for_url(page, _matches, **_kwargs):
             if len(page.world.navigations) > 1:
-                page.world.final_url = "https://example-site.tld/solverr-form"
+                page.world.final_url = form_url("https://example-site.tld/")
                 page.world.challenged_for = 0
                 raise Exception("NS_BINDING_ABORTED")
 

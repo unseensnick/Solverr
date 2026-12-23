@@ -18,6 +18,7 @@ import logging
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import timedelta
 from random import uniform
 from typing import Optional
@@ -47,6 +48,7 @@ from detection import CHALLENGE_TITLES, CHALLENGE_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
 from postform import (FORM_CONTENT_TYPE, FORM_PATH, build_post_html, form_url, is_form_page,
+                      is_https_upgrade,
                       require_an_answer)
 
 # One CSS list rather than a selector-by-selector sweep, so the wait below is
@@ -80,6 +82,8 @@ _PAGE_STATE_SCRIPT = ("return [location.href, document.readyState, performance.t
 _FORM_LOAD_SECONDS = 10.0
 # How long a POST that was answered without a page may still turn into one.
 _NO_PAGE_SECONDS = 2.0
+# How long to wait for the last of what a page did before it was left.
+_CATCH_UP_SECONDS = 2.0
 
 # What disableMedia blocks: images, stylesheets and fonts, which is what the
 # README promises and what the stealth engine blocks by resource type. Chrome
@@ -118,6 +122,7 @@ class ChromeEngine(Engine):
         # The session this request holds, given back in the finally below, which
         # runs in this thread and so survives func_timeout stopping the worker.
         session = None
+        form = _FormPost(req) if method == "POST" else None
         # The proxy this browser actually exits through. For a session that is
         # the proxy it was built with, not the one on this request: the /v1
         # contract ignores a request proxy when a session is named, so taking it
@@ -157,7 +162,7 @@ class ChromeEngine(Engine):
                 left = budget.remaining_share(started, timeout)
             else:
                 logging.debug("no budget left to set the browser timezone")
-            return func_timeout(left, self._solve_page, (req, driver, method, left))
+            return func_timeout(left, self._solve_page, (req, driver, method, left, form))
         except FunctionTimedOut:
             # func_timeout stops the worker thread asynchronously, so the driver
             # command it was in the middle of can still be running when we get
@@ -167,8 +172,14 @@ class ChromeEngine(Engine):
             # fresh one, on the same proxy. Sessionless drivers are quit below.
             if session is not None:
                 self._sessions.discard(session)
+                if form is not None:
+                    form.browser_closed()
             raise Exception(f'Error solving the challenge. Timeout after {timeout} seconds.')
         except Exception as e:
+            if session is not None and form is not None and form.is_held():
+                # The page could not be left, so only its browser can be closed.
+                self._sessions.discard(session)
+                form.browser_closed()
             raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
         finally:
             if driver is not None and req.session and config.response_headers():
@@ -186,18 +197,25 @@ class ChromeEngine(Engine):
                 except Exception:
                     # Raised from here it would replace the answer already in hand.
                     logging.warning("Could not close a used browser", exc_info=True)
+                if form is not None:
+                    form.browser_closed()
 
     def _solve_page(self, req: V1RequestBase, driver: WebDriver, method: str,
-                    timeout: float) -> SolveResult:
-        if method != "POST":
+                    timeout: float, form: Optional["_FormPost"] = None) -> SolveResult:
+        if form is None:
             return self._evil_logic(req, driver, method, timeout)
-        with _FormPost(req, driver) as form:
-            return self._evil_logic(req, driver, method, timeout, form)
+        with form.follow(driver):
+            try:
+                return self._evil_logic(req, driver, method, timeout, form)
+            except Exception:
+                form.leave()
+                raise
 
     def _evil_logic(self, req: V1RequestBase, driver: WebDriver, method: str,
                     timeout: float, form: Optional["_FormPost"] = None) -> SolveResult:
         message = ""
-        started = time.monotonic()
+        wait = budget.wait_seconds(req)
+        solve_deadline = budget.solve_deadline(time.monotonic(), timeout, wait)
 
         # optionally block resources like images/css/fonts using CDP
         disable_media = utils.get_config_disable_media()
@@ -248,8 +266,7 @@ class ChromeEngine(Engine):
         # time it was returned. POST is left out, as it was before.
         presses = method != "POST" and req.tabs_till_verify is not None
         if presses:
-            deadline = budget.solve_deadline(started, timeout)
-            turnstile_token = _resolve_turnstile_captcha(driver, req.tabs_till_verify, deadline)
+            turnstile_token = _resolve_turnstile_captcha(driver, req.tabs_till_verify, solve_deadline)
 
         # wait for the page
         if utils.get_config_log_html():
@@ -268,7 +285,7 @@ class ChromeEngine(Engine):
                 driver.find_elements(By.CSS_SELECTOR, selector)),
             pipeline.Look.REDIRECTED: lambda _arg: form.was_redirected(),
             pipeline.Step.SETTLE: lambda _arg: _settle(
-                driver, budget.solve_deadline(started, timeout)),
+                driver, solve_deadline),
         }
         found, _is_turnstile, reason = pipeline.run(
             looks, kernel=pipeline.settled_verdict,
@@ -281,7 +298,7 @@ class ChromeEngine(Engine):
                 while looked_at != form.shown:
                     looked_at = form.shown
                     delivered = pipeline.run(looks, kernel=pipeline.post_delivered, found=seen)
-                req.post_sent = delivered or form.is_unanswered
+                form.held_by = None if delivered else looked_at
 
         note_delivery(found)
         # After the verdict, because the settle may have moved the page: the
@@ -289,7 +306,7 @@ class ChromeEngine(Engine):
         html_element = driver.find_element(By.TAG_NAME, "html")
 
         if found is pipeline.Verdict.DENIED:
-            raise Exception(pipeline.BLOCKED_MESSAGE)
+            raise pipeline.Blocked()
         challenge_found = found is pipeline.Verdict.CHALLENGE
         if challenge_found:
             logging.info("Challenge detected. Found: " + str(reason))
@@ -301,6 +318,7 @@ class ChromeEngine(Engine):
         attempt = 0
         if challenge_found:
             while True:
+                attempt_started = time.monotonic()
                 try:
                     attempt = attempt + 1
                     # wait until the title changes
@@ -326,6 +344,11 @@ class ChromeEngine(Engine):
 
                     click_verify(driver)
 
+                    now = time.monotonic()
+                    if wait and now + (now - attempt_started) > solve_deadline:
+                        # What is left is for the wait, or for the other engine.
+                        raise Exception("Challenge still present after solving attempts")
+
                     # update the html (cloudflare reloads the page every 5 s)
                     html_element = driver.find_element(By.TAG_NAME, "html")
 
@@ -336,6 +359,13 @@ class ChromeEngine(Engine):
                 WebDriverWait(driver, wait_timeout).until(staleness_of(html_element))
             except Exception:
                 logging.debug("Timeout waiting for redirect")
+
+            try:
+                pipeline.run(looks, kernel=pipeline.still_allowed)
+            except pipeline.Blocked:
+                # It stands where the challenge did, in front of the site.
+                note_delivery(pipeline.Verdict.DENIED)
+                raise
 
             logging.info("Challenge solved!")
             message = "Challenge solved!"
@@ -350,21 +380,26 @@ class ChromeEngine(Engine):
             # settle so a late widget is in the DOM. POST is not excluded here the
             # way pressing is: the stealth engine reads it either way, so
             # excluding it would make the field mean two things again.
-            turnstile_token = _await_turnstile_token(
-                driver, budget.solve_deadline(started, timeout))
+            _await_turnstile_token(driver, solve_deadline)
 
         def check():
             _raise_on_error_page(driver)
             require_an_answer(method, driver.current_url)
             pipeline.run(looks, kernel=pipeline.still_allowed)
 
+        # Reading the log empties it, and a page read twice needs all of it.
+        network_log = []
+
         # Order and field rules live in assembly.py, shared with the stealth
         # engine. Only the reads below are Chrome's, and none of them is a rule.
         return assembly.run(req, message, {
             assembly.Read.URL: lambda: driver.current_url,
             assembly.Read.USER_AGENT: lambda: utils.get_user_agent(driver),
-            assembly.Read.TOKEN: lambda: turnstile_token,
-            assembly.Read.HEADERS: lambda: _response_headers(driver),
+            # A press earned its token, whatever the page did with it since.
+            assembly.Read.TOKEN: lambda: (turnstile_token if presses
+                                          else _await_turnstile_token(driver, deadline=0)),
+            assembly.Read.HEADERS: lambda: _response_headers(driver, network_log),
+            assembly.Read.DOCUMENT: lambda: _document_id(driver),
             assembly.Read.WAIT: lambda: time.sleep(req.waitInSeconds),
             assembly.Read.CHECK: check,
             assembly.Read.BODY: lambda: (driver.page_source, None),
@@ -382,11 +417,12 @@ def _load(driver: WebDriver, url: str) -> None:
     """
     before = _document_id(driver)
     driver.get(url)
-    if before is None or _document_id(driver) != before:
+    if _document_id(driver) != before:
         return
-    if "#" in url and _same_document(driver.current_url, url):
-        # Already on this address, so the browser only scrolled. Not a refresh:
-        # that repeats the POST an earlier request left there.
+    if "#" in url:
+        # Perhaps already on this address, so that the browser only scrolled. Not
+        # told by comparing the two: the browser spells an address its own way.
+        # Not a refresh: that repeats the POST an earlier request left there.
         driver.get("about:blank")
         before = _document_id(driver)
         driver.get(url)
@@ -395,13 +431,13 @@ def _load(driver: WebDriver, url: str) -> None:
     raise Exception("The site answered without a page, for example with a 204 or a download")
 
 
-def _document_id(driver: WebDriver) -> Optional[str]:
-    """Names the document being shown; another one is given a new id."""
-    try:
-        return driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["loaderId"]
-    except Exception:
-        logging.debug("could not tell which document is shown", exc_info=True)
-        return None
+def _document_id(driver: WebDriver) -> str:
+    """Names the document being shown; another one is given a new id.
+
+    Raises when Chrome does not say, because without it a page left over from an
+    earlier request cannot be told from the site's answer.
+    """
+    return driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["loaderId"]
 
 
 def _raise_on_error_page(driver: WebDriver) -> None:
@@ -448,7 +484,7 @@ def _settle(driver: WebDriver, deadline: float) -> None:
     logging.debug("page still moving after the settle cap")
 
 
-def _response_headers(driver: WebDriver) -> dict:
+def _response_headers(driver: WebDriver, entries: list) -> dict:
     """The returned page's response headers, or {} when the feature is off.
 
     Selenium has no API for these, so the browser is asked at launch to log
@@ -461,12 +497,12 @@ def _response_headers(driver: WebDriver) -> dict:
     Of those, the one that became the document being shown, or else the last. Not
     the one with the page's address: a script can change that, and a download the
     page starts is a main-frame document in the log as well.
+
+    `entries` is what was read from the log before, and gets what is new.
     """
     if not config.response_headers():
         return {}
-    entries = _drain_performance_log(driver)
-    if entries is None:
-        return {}
+    entries += _drain_performance_log(driver) or []
 
     page, last, shown = {}, {}, _document_id(driver)
     main_frame = driver.current_window_handle
@@ -483,18 +519,11 @@ def _response_headers(driver: WebDriver) -> dict:
             if not headers:
                 continue
             last = headers
-            if shown is not None and params.get('loaderId') == shown:
+            if params.get('loaderId') == shown:
                 page = headers
         except Exception:
             logging.debug("could not read a performance log entry", exc_info=True)
     return page or last
-
-
-def _same_document(shown_url, page_url: str) -> bool:
-    """Whether two addresses name one document, which a fragment does not change."""
-    if not shown_url or not page_url:
-        return False
-    return shown_url.split('#', 1)[0] == page_url.split('#', 1)[0]
 
 
 def _drain_performance_log(driver: WebDriver):
@@ -697,9 +726,9 @@ class _FormPost:
     form on by itself and chromedriver answers nothing until the site has.
     """
 
-    def __init__(self, req: V1RequestBase, driver: WebDriver):
+    def __init__(self, req: V1RequestBase):
         self._req = req
-        self._driver = driver
+        self._driver = None
         self._ids = itertools.count(1)
         self._frame = None
         self._method = None
@@ -710,22 +739,70 @@ class _FormPost:
         self._written = set()
         # The browser has sent the form and does not show an answer yet.
         self.is_unanswered = False
-        # How many pages have been shown.
+        # How many pages have been shown, and the one of them last seen standing
+        # in front of the site, form in hand.
         self.shown = 0
+        self.held_by = None
+        # The site passed the form itself on, with a 307 or 308.
+        self._was_passed_on = False
+        self._times_sent = 0
+        # The last command of `leave`, and whether Chrome has answered it.
+        self._last_command = None
+        self._caught_up = threading.Event()
 
-    def __enter__(self):
-        address = self._driver.capabilities["goog:chromeOptions"]["debuggerAddress"]
+    @contextmanager
+    def follow(self, driver: WebDriver):
+        self._driver = driver
+        address = driver.capabilities["goog:chromeOptions"]["debuggerAddress"]
         self._devtools = connect(
-            f"ws://{address}/devtools/page/{self._driver.current_window_handle}",
+            f"ws://{address}/devtools/page/{driver.current_window_handle}",
             max_size=None, proxy=None, close_timeout=1)
-        return self
-
-    def __exit__(self, *_exc):
-        self._devtools.close()
+        try:
+            yield
+        finally:
+            # A page that still holds the form is watched until its browser is
+            # gone: `browser_closed` ends this then.
+            if not self.is_held():
+                self._devtools.close()
 
     def was_redirected(self) -> bool:
         """Whether the site took the form and sent the browser on."""
-        return self._method is not None and self._method != "POST"
+        return self._was_passed_on or (self._method is not None and self._method != "POST")
+
+    def is_held(self) -> bool:
+        """Whether a page in front of the site has the form and can still send it."""
+        return self.held_by == self.shown and not self.is_unanswered
+
+    def leave(self):
+        """Leave a page that still holds the form, so it cannot send it later.
+
+        Only then may another engine send it: a challenge that clears passes its
+        own copy on.
+        """
+        times_sent = self._times_sent
+        if not self.is_held():
+            return
+        try:
+            self._driver.get("about:blank")
+            # What the page did before it went may still be on its way here.
+            self._last_command = next(self._ids)
+            self._devtools.send(json.dumps({"id": self._last_command, "method": "Page.enable"}))
+        except Exception:
+            logging.debug("could not leave a challenged page", exc_info=True)
+            return
+        if self._caught_up.wait(_CATCH_UP_SECONDS) and self._times_sent == times_sent:
+            self._req.post_sent = False
+
+    def browser_closed(self):
+        """The browser is gone, and with it a form a page still held."""
+        if self.held_by is None:
+            return
+        # What the page did before it went may not have been read yet. A follower
+        # that does not end has a browser that is still there.
+        self._follower.join(_CATCH_UP_SECONDS)
+        if self.is_held() and not self._follower.is_alive():
+            self._req.post_sent = False
+        self._devtools.close()
 
     def submit(self):
         """Submit the form and wait for the answer to replace it."""
@@ -762,13 +839,18 @@ class _FormPost:
             raise Exception("The POST form could not be loaded")
         self._send("Fetch.disable")
         self._send("Network.setBypassServiceWorker", bypass=False)
-        threading.Thread(target=self._keep_following, daemon=True).start()
+        self._follower = threading.Thread(target=self._keep_following, daemon=True)
+        self._follower.start()
 
     def _send(self, command, **params):
         self._devtools.send(json.dumps({"id": next(self._ids), "method": command, "params": params}))
 
     def _serve(self, paused) -> bool:
         """Answer a request for the form's address; False when it was refused."""
+        if self._frame is not None:
+            # Served already: this one is for the site.
+            self._send("Fetch.continueRequest", requestId=paused["requestId"])
+            return True
         if urlsplit(paused["request"]["url"]).scheme != urlsplit(self._req.url).scheme:
             # Chrome tries https first for an http page, and warns before an https
             # form is sent to an http address. Refused, it loads the address that
@@ -776,9 +858,9 @@ class _FormPost:
             self._send("Fetch.failRequest", requestId=paused["requestId"],
                        errorReason="ConnectionFailed")
             return False
+        markup = build_post_html(self._req.url, self._req.postData)
         self._frame = paused["frameId"]
         self._req.post_sent = True
-        markup = build_post_html(self._req.url, self._req.postData)
         self._send("Fetch.fulfillRequest", requestId=paused["requestId"], responseCode=200,
                    responseHeaders=[{"name": "Content-Type", "value": FORM_CONTENT_TYPE}],
                    body=base64.b64encode(markup.encode()).decode())
@@ -806,15 +888,22 @@ class _FormPost:
         elif name == "Network.requestWillBeSent" and params.get("type") == "Document" \
                 and params.get("frameId") == self._frame \
                 and not is_form_page(params["request"]["url"]):
+            if self._method == "POST" and "redirectResponse" in params and not is_https_upgrade(
+                    params["redirectResponse"]["url"], params["request"]["url"]):
+                self._was_passed_on = True
             self._method = params["request"]["method"]
             self.is_unanswered = self._method == "POST"
             if self.is_unanswered:
+                self._times_sent += 1
                 self._form_request = self._form_request or params["requestId"]
                 self._req.post_sent = True
 
     def _keep_following(self):
         try:
             for message in self._devtools:
-                self._follow(json.loads(message))
+                event = json.loads(message)
+                self._follow(event)
+                if self._last_command is not None and event.get("id") == self._last_command:
+                    self._caught_up.set()
         except ConnectionClosed:
             logging.debug("the DevTools connection of a POST ended")

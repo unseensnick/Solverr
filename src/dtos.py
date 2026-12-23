@@ -151,11 +151,15 @@ def validate_request_types(req: 'V1RequestBase') -> None:
                 cookie.pop(key, None)
         for key in {"expires", "expiry"} & cookie.keys():
             try:
-                if isinstance(cookie[key], str):
-                    cookie[key] = float(cookie[key])
-                cookie[key] + 0
-            except (TypeError, ValueError):
+                # Whole seconds, because Chrome's driver refuses a fraction.
+                cookie[key] = int(float(cookie[key]))
+            except (TypeError, ValueError, OverflowError):
                 raise Exception("The '%s' of a cookie must be a time in seconds." % key) from None
+        # One spelling from here on, or each engine picks its own.
+        if "expires" in cookie:
+            cookie["expiry"] = cookie.pop("expires")
+        if cookie.get("expiry") == -1:
+            del cookie["expiry"]  # how Playwright writes a session cookie
 
     unknown = sorted(set(req.__dict__) - set(V1RequestBase.__annotations__))
     if unknown:

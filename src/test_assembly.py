@@ -14,6 +14,7 @@ from assembly import Read
 from dtos import V1RequestBase
 
 VALUES = {
+    Read.DOCUMENT: "1",
     Read.URL: "https://example-site.tld/",
     Read.USER_AGENT: "UA/1.0",
     Read.TOKEN: None,
@@ -32,7 +33,8 @@ def drive(**fields):
 
     def record(step):
         def read():
-            order.append(step)
+            if step is not Read.DOCUMENT:
+                order.append(step)
             return VALUES[step]
         return read
 
@@ -87,6 +89,29 @@ class AssemblyOrderTest(unittest.TestCase):
     def test_no_screenshot_is_taken_unless_asked(self):
         _result, order = drive()
         self.assertNotIn(Read.SCREENSHOT, order)
+
+
+class PageReplacedWhileReadTest(unittest.TestCase):
+
+    def read(self, documents):
+        """Read a page that is another document at each look, None for no answer."""
+        looks = iter(documents)
+        shown = []
+
+        def document():
+            shown.append(next(looks))
+            return shown[-1]
+
+        reads = {step: (lambda s=step: VALUES[s]) for step in Read}
+        reads.update({Read.DOCUMENT: document, Read.URL: lambda: shown[-1]})
+        return assembly.run(V1RequestBase({"url": VALUES[Read.URL]}), "", reads)
+
+    def test_the_answer_is_the_page_that_stayed(self):
+        self.assertEqual(self.read(["a", "b", "b"]).url, "b")
+
+    def test_a_page_that_never_stays_is_a_failure(self):
+        with self.assertRaisesRegex(Exception, "being replaced"):
+            self.read("abcdefgh")
 
 
 class AssemblyResultTest(unittest.TestCase):

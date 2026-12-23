@@ -135,11 +135,9 @@ class CookieShapeTest(unittest.TestCase):
         self.assertEqual(_to_playwright_cookies([cookie], PAGE_URL)[0]['expires'], tomorrow)
 
     def test_an_expiry_too_far_ahead_for_firefox_is_shortened(self):
-        for key in ("expiry", "expires"):
-            with self.subTest(key=key):
-                cookie = {"name": "a", "value": "1", key: time.time() + 3 * 365 * 86400}
-                expires = _to_playwright_cookies([cookie], PAGE_URL)[0]["expires"]
-                self.assertAlmostEqual(expires, time.time() + 400 * 86400, delta=60)
+        cookie = {"name": "a", "value": "1", "expiry": time.time() + 3 * 365 * 86400}
+        expires = _to_playwright_cookies([cookie], PAGE_URL)[0]["expires"]
+        self.assertAlmostEqual(expires, time.time() + 400 * 86400, delta=60)
 
     def test_client_cookie_drops_keys_playwright_rejects(self):
         self.assertNotIn('expiry', _to_playwright_cookies([SELENIUM_COOKIE], PAGE_URL)[0])
@@ -259,6 +257,9 @@ class _FakeTurnstileDriver:
 
     def execute_script(self, _script):
         pass
+
+    def execute_cdp_cmd(self, _cmd, _params):
+        return {"frameTree": {"frame": {"loaderId": str(self.navigations)}}}
 
     def get_cookies(self):
         return []

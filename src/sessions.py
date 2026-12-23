@@ -11,6 +11,7 @@ from typing import Any, Callable, List, Optional, Tuple
 from uuid import uuid1
 
 import config
+import geo
 
 
 @dataclass
@@ -69,11 +70,14 @@ _STORES: "weakref.WeakSet[SessionStore]" = weakref.WeakSet()
 # browser starts.
 _ARRIVING: dict = {}
 
-# Which ids had a proxy of their own, kept in a file as well: a restart loses the
-# proxy, and the next request used to go out from the server's own address. A
-# hash of the id and nothing else, so no proxy password is ever written to disk.
-_marks: "Optional[OrderedDict[str, None]]" = None
+# Which ids had a proxy of their own, noted on disk as well: a restart loses the
+# proxy, and the next request used to go out from the server's own address. One
+# empty file each, named after a hash of the id: no proxy password is written to
+# disk, nothing can be half written, and another Solverr sharing the folder
+# cannot overwrite a note. Only an id nothing is remembered about needs it read.
 _MARKS_KEPT = 10000
+# Stands in for the folder where there is none.
+_marks_without_folder: set = set()
 
 # Told apart from "remembered as having no proxy": a session created without one
 # must be rebuilt without one, not on whatever proxy the next request carries.
@@ -114,66 +118,116 @@ def _mark_of(session_id: str) -> str:
     return hashlib.sha256(session_id.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _loaded_marks() -> "OrderedDict[str, None]":
-    """The marks, read on first use. The caller must hold the lock."""
-    global _marks
-    if _marks is None:
-        _marks = OrderedDict()
-        path = config.session_marks_file()
-        if path and os.path.exists(path):
-            try:
-                with open(path, encoding="ascii") as kept:
-                    _marks = OrderedDict.fromkeys(kept.read().split())
-            except (OSError, ValueError) as e:
-                logging.warning("Could not read which sessions had a proxy: %s", type(e).__name__)
-    return _marks
+def _is_marked(session_id: str) -> bool:
+    """Whether the id is noted. Raises when the folder cannot tell."""
+    mark, folder = _mark_of(session_id), config.session_marks_folder()
+    if folder is None:
+        return mark in _marks_without_folder
+    try:
+        os.stat(os.path.join(folder, mark))
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise Exception("Solverr cannot read %s (%s), which says which sessions had a proxy of their "
+                        "own, so this request could go out from the server's own address. Make the "
+                        "folder readable for the user Solverr runs as." % (folder, type(e).__name__)) from None
+    return True
 
 
-def _set_mark(session_id: str, marked: bool) -> None:
-    """Note whether an id has a proxy of its own. The caller must hold the lock.
+def _set_mark(session_id: str, marked: bool) -> bool:
+    """Note whether an id has a proxy of its own, and return whether it had one.
 
     Raises when it has one and that cannot be noted: after a restart its next
     request would go out from the server's own address, and by then nothing is
-    left that could tell.
+    left that could tell. Never called with `_PROXY_BY_ID_LOCK` held, which every
+    request on a session takes: a slow disk would hold them all up.
     """
-    marks, mark = _loaded_marks(), _mark_of(session_id)
-    if (mark in marks) == marked:
-        return
-    if marked:
-        marks[mark] = None
-        while len(marks) > _MARKS_KEPT:
-            marks.popitem(last=False)
-    else:
-        del marks[mark]
-    path = config.session_marks_file()
-    if path is None:
-        return
+    mark, folder = _mark_of(session_id), config.session_marks_folder()
     try:
-        with open(path + ".new", "w", encoding="ascii") as kept:
-            kept.write("\n".join(marks))
-        os.replace(path + ".new", path)
-    except OSError as e:
-        if not marked:
+        was_marked = _is_marked(session_id)
+    except Exception as e:
+        if marked:
+            raise
+        logging.warning("Could not note that a session has no proxy of its own: %s", e)
+        return False
+    if was_marked == marked:
+        return was_marked
+    if folder is None:
+        (_marks_without_folder.add if marked else _marks_without_folder.discard)(mark)
+        return was_marked
+    path = os.path.join(folder, mark)
+    if not marked:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass  # another Solverr removed it
+        except OSError as e:
             logging.warning("Could not note that a session no longer has a proxy: %s", type(e).__name__)
-            return
-        del marks[mark]
+        return was_marked
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "a"):
+            pass
+    except OSError as e:
         raise Exception("Solverr cannot write to %s (%s), so after a restart it could not tell that "
                         "this session has a proxy of its own. Make that folder writable for the user "
-                        "Solverr runs as, or set PROXY_URL instead."
-                        % (os.path.dirname(path), type(e).__name__)) from None
+                        "Solverr runs as, or set PROXY_URL instead." % (folder, type(e).__name__)) from None
+    _drop_oldest(folder, mark)
+    return was_marked
 
 
-def _remember_proxy(session_id: str, proxy: Optional[dict]) -> None:
+def _drop_oldest(folder: str, newest: str) -> None:
+    """Keep the notes to their limit, dropping the ids least recently used first."""
+    try:
+        with os.scandir(folder) as found:
+            noted = {entry.name: entry.stat().st_mtime for entry in found if entry.name != newest}
+        with _PROXY_BY_ID_LOCK:
+            used = {_mark_of(known): turn for turn, known in enumerate(_PROXY_BY_ID)}
+        for mark in sorted(noted, key=lambda mark: (used.get(mark, -1), noted[mark]))[
+                :max(0, len(noted) + 1 - _MARKS_KEPT)]:
+            os.remove(os.path.join(folder, mark))
+    except OSError:
+        logging.debug("could not drop the oldest session notes", exc_info=True)
+
+
+def is_same_proxy(one: Optional[dict], other: Optional[dict]) -> bool:
+    """Whether two proxies are one exit, however each was written."""
+    return one == other or geo.proxy_to_config(one) == geo.proxy_to_config(other)
+
+
+def differs_from_session_proxy(session_id: str, proxy: Optional[dict]) -> bool:
+    """Whether a proxy is asked for that an open session does not use."""
+    return _is_own(proxy) and not is_same_proxy(proxy, proxy_for(session_id, None))
+
+
+def _is_own(proxy: Optional[dict]) -> bool:
+    """Whether a proxy is lost in a restart, unlike the configured one."""
+    return bool(proxy) and not is_same_proxy(proxy, config.env_proxy())
+
+
+def _remember_proxy(session_id: str, proxy: Optional[dict]) -> bool:
+    """Tie a proxy to an id, and return whether the id was marked before."""
+    # Before the mark, which waits for the disk: a request naming the session
+    # meanwhile must find this proxy.
     with _PROXY_BY_ID_LOCK:
-        # The configured proxy is still there after a restart.
-        _set_mark(session_id, bool(proxy) and proxy != config.env_proxy())
-        _PROXY_BY_ID.pop(session_id, None)
+        previous = _PROXY_BY_ID.pop(session_id, _UNKNOWN_SESSION)
         _PROXY_BY_ID[session_id] = proxy
+    try:
+        was_marked = _set_mark(session_id, _is_own(proxy))
+    except Exception:
+        with _PROXY_BY_ID_LOCK:
+            if previous is _UNKNOWN_SESSION:
+                _PROXY_BY_ID.pop(session_id, None)
+            else:
+                _PROXY_BY_ID[session_id] = previous
+        raise
+    with _PROXY_BY_ID_LOCK:
         if len(_PROXY_BY_ID) > _PROXY_MEMORY:
             idle = [known for known in _PROXY_BY_ID if known != session_id
                     and not any(store.exists(known) for store in _STORES)]
             for known in idle[:len(_PROXY_BY_ID) - _PROXY_MEMORY]:
                 del _PROXY_BY_ID[known]
+    return was_marked
 
 
 def _recall_proxy(session_id: str):
@@ -187,9 +241,6 @@ def _recall_proxy(session_id: str):
         if session_id not in _PROXY_BY_ID:
             return _UNKNOWN_SESSION
         _PROXY_BY_ID.move_to_end(session_id)
-        mark = _mark_of(session_id)
-        if mark in _loaded_marks():
-            _loaded_marks().move_to_end(mark)
         return _PROXY_BY_ID[session_id]
 
 
@@ -203,10 +254,8 @@ def proxy_for(session_id: str, proxy: Optional[dict]) -> Optional[dict]:
     remembered = _recall_proxy(session_id)
     if remembered is not _UNKNOWN_SESSION:
         return remembered
-    if not proxy or proxy == config.env_proxy():
-        with _PROXY_BY_ID_LOCK:
-            lost = _mark_of(session_id) in _loaded_marks()
-        if lost:
+    if not _is_own(proxy):
+        if _is_marked(session_id):
             raise Exception("This session was created with a proxy Solverr no longer remembers, most "
                             "likely because it restarted. Call sessions.create with the proxy again, or "
                             "send the proxy with the request. To go on without one, call "
@@ -229,7 +278,7 @@ def arriving(session_id: str, proxy: Optional[dict]):
         # What is remembered was settled by a create or a request before.
         settled = _PROXY_BY_ID.get(session_id, entry[0])
     try:
-        if proxy != settled and proxy and proxy != config.env_proxy():
+        if _is_own(proxy) and not is_same_proxy(proxy, settled):
             raise Exception("Another request is starting session '%s' with another proxy, or with "
                             "none. Call sessions.create with the proxy first." % session_id)
         yield settled
@@ -240,14 +289,18 @@ def arriving(session_id: str, proxy: Optional[dict]):
                 del _ARRIVING[session_id]
 
 
-def _forget_proxy(session_id: str, marked: bool = False) -> None:
+def _forget_proxy(session_id: str, marked: bool = False) -> bool:
+    """Drop an id's proxy, and return whether the id was marked before."""
+    # The note first: a request in between must still find the proxy.
+    was_marked = _set_mark(session_id, marked)
     with _PROXY_BY_ID_LOCK:
         _PROXY_BY_ID.pop(session_id, None)
-        _set_mark(session_id, marked)
+    return was_marked
 
 
 def destroy(session_id: str, stores) -> bool:
-    """End a session in every store, and forget its proxy. False when none had it.
+    """End a session in every store, and forget its proxy. False when none had it
+    and nothing was noted about it from before a restart.
 
     Every store lets go before any browser closes, which takes seconds: a client
     creating the id again meanwhile would otherwise find the old one, or lose
@@ -258,13 +311,13 @@ def destroy(session_id: str, stores) -> bool:
         return False
     with creating(session_id, wait=config.stealth_start_timeout()):
         taken = [(store, store.take(session_id)) for store in stores]
-        _forget_proxy(session_id)
+        was_marked = _forget_proxy(session_id)
         with _PROXY_BY_ID_LOCK:
             _ARRIVING.pop(session_id, None)
     for store, session in taken:
         if session is not None:
             store.close(session)
-    return any(session is not None for _store, session in taken)
+    return was_marked or any(session is not None for _store, session in taken)
 
 
 class SessionStore:
@@ -320,18 +373,19 @@ class SessionStore:
                     self._claim(existing)
                 return existing, False
 
+        if not _is_own(proxy):
+            # An idle session's browser may be gone, but the session keeps its proxy.
+            proxy = proxy_for(session_id, proxy)
         # Remembered before the launch, which takes seconds: a request naming the
         # session meanwhile starts it too, and must start it on this proxy.
         previous = _recall_proxy(session_id)
-        with _PROXY_BY_ID_LOCK:
-            marked = _mark_of(session_id) in _loaded_marks()
-        _remember_proxy(session_id, proxy)
+        was_marked = _remember_proxy(session_id, proxy)
         try:
             # Outside the lock, because of those seconds.
             payload = self._build(proxy)
         except Exception:
             if previous is _UNKNOWN_SESSION:
-                _forget_proxy(session_id, marked)
+                _forget_proxy(session_id, was_marked)
             else:
                 _remember_proxy(session_id, previous)
             raise

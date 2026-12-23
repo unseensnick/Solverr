@@ -27,6 +27,13 @@ from engines.stealth_engine import StealthEngine
 from sessions import SessionStore
 
 
+def setUpModule():
+    # Inside the image the real folder exists, and these tests would write to it.
+    chosen = patch.object(sessions.config, "session_marks_folder", lambda: None)
+    chosen.start()
+    unittest.addModuleCleanup(chosen.stop)
+
+
 class _Overlap:
     """Records whether a second solve started before the first one ended."""
 
@@ -147,7 +154,7 @@ class WhoOwnsTheBrowser(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks_without_folder.clear()
         self.closed, self.dead, self.built = [], set(), []
         self.store = SessionStore(build=self.build, teardown=self.closed.append,
                                   is_alive=lambda payload: payload not in self.dead)

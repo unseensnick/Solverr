@@ -24,9 +24,9 @@ from websockets.exceptions import ConnectionClosedOK
 
 from detection import TURNSTILE_SELECTORS
 from dtos import V1RequestBase
-from engines.chrome_engine import _PAGE_STATE_SCRIPT, _SETTLE_POLL_SECONDS, ChromeEngine
+from engines.chrome_engine import _PAGE_STATE_SCRIPT, _SETTLE_POLL_SECONDS, ChromeEngine, _FormPost
 from engines.stealth_engine import StealthEngine
-from postform import is_form_page
+from postform import form_url, is_form_page
 
 # A cookie as the site would set it, before either browser's dialect is applied.
 Cookie = tuple  # (name, value, expiry_epoch_or_None)
@@ -130,9 +130,22 @@ class World:
     forms: list = field(default_factory=list)
     # The site answered the POST with a redirect, followed with a GET.
     redirected: bool = False
+    # The same with a 307, which sends the form on to `final_url`.
+    passed_on: bool = False
+    # A page still holding the form sends it when the engine leaves the page.
+    sends_on_leaving: bool = False
+    # The form's address is asked for a second time, by a redirect to it.
+    asks_for_form_again: bool = False
+    # Told once the challenge is over: what comes then is another document.
+    on_clear: object = None
+    # What the page is titled once its challenge is over.
+    clears_to: str = "Example"
     # A cleared challenge sent the form on, and the site has not answered yet.
     unanswered: bool = False
     followed: object = None
+    # Another document, as (address, html), that takes over once this was read.
+    moves_while_read: object = None
+    devtools: object = None
     # The browser knows the site to be https-only and redirects itself there,
     # where a route on the first address is never asked (stealth only).
     https_only: bool = False
@@ -147,6 +160,14 @@ class World:
             self.final_url, self.html = self.moves_to
             self.moves_to = None
 
+    def read_html(self, on_move):
+        html = self.html
+        if self.moves_while_read:
+            self.final_url, self.html = self.moves_while_read
+            self.moves_while_read = None
+            on_move()
+        return html
+
     def wait_over(self):
         if self.turns_into == "blocked":
             self.title, self.looks, self.challenged_for = "Access denied", [], 10 ** 6
@@ -157,7 +178,12 @@ class World:
         self.looks.append(1)
         if self.unanswered and self.followed is not None:
             self.followed.wait(1)  # Chrome's form is followed on its own thread
-        return self.title if len(self.looks) <= max(1, self.challenged_for) else "Example"
+        if len(self.looks) <= max(1, self.challenged_for):
+            return self.title
+        if self.on_clear is not None:
+            on_clear, self.on_clear = self.on_clear, None
+            on_clear()
+        return self.clears_to
 
     def has(self, selector: str) -> bool:
         return selector in self.selectors and len(self.looks) <= self.challenged_for
@@ -223,7 +249,7 @@ class _SeleniumDriver:
 
     @property
     def page_source(self):
-        return self._world.html
+        return self._world.read_html(lambda: self._world.navigations.append(1))
 
     @property
     def title(self):
@@ -232,6 +258,9 @@ class _SeleniumDriver:
     def get(self, url):
         if url == "about:blank":
             self._world.already_there = False
+            self._world.left_page = True
+            if self._world.sends_on_leaving:
+                self._world.devtools.send_form("https://example-site.tld/")
         elif not self._world.no_page and not self._world.already_there:
             self._world.navigations.append(1)
 
@@ -331,7 +360,9 @@ class _DevTools:
 
     def __init__(self, world: World):
         self._world = world
+        world.devtools = self
         self._events = []
+        self._closed = threading.Event()
 
     def _emit(self, method, **params):
         self._events.append(json.dumps({"method": method, "params": params}))
@@ -339,10 +370,16 @@ class _DevTools:
     def _pause(self, url):
         self._emit("Fetch.requestPaused", requestId="1", frameId="main", request={"url": url})
 
+    def send_form(self, url, **extra):
+        self._emit("Network.requestWillBeSent", type="Document", frameId="main",
+                   requestId="again", request={"url": url, "method": "POST"}, **extra)
+
     def send(self, message):
         command = json.loads(message)
-        params = command["params"]
-        if command["method"] == "Page.navigate":
+        params = command.get("params")
+        if params is None:
+            self._events.append(json.dumps({"id": command["id"], "result": {}}))
+        elif command["method"] == "Page.navigate":
             self._address = params["url"]
             # Chrome tries https first for an http page.
             self._pause(self._address.replace("http://", "https://"))
@@ -352,6 +389,8 @@ class _DevTools:
             self._world.forms.append((self._address, base64.b64decode(params["body"]).decode()))
             self._world.order.append("form")
             self._world.navigations.append(1)
+            if self._world.asks_for_form_again and len(self._world.forms) == 1:
+                self._pause(self._address)
             self._emit("Page.frameNavigated", frame={"id": "main", "url": self._address})
             self._emit("Network.requestWillBeSent", type="Document", frameId="main",
                        requestId="form", request={"url": self._world.url, "method": "POST"})
@@ -366,6 +405,9 @@ class _DevTools:
                 self._emit("Network.requestWillBeSent", type="Document", frameId="main",
                            requestId="form",
                            request={"url": self._world.final_url, "method": "GET"})
+            if self._world.passed_on:
+                self.send_form(self._world.final_url,
+                               redirectResponse={"url": self._world.url, "status": 307})
             answer = self._world.final_url or self._world.url
             if not is_form_page(answer) and not self._world.unanswered:
                 self._emit("Network.responseReceived", type="Document", frameId="main")
@@ -386,14 +428,16 @@ class _DevTools:
         return self._events.pop(0)
 
     def __iter__(self):
-        while self._events:
-            yield self._events.pop(0)
-        if self._world.followed is not None:
-            self._world.followed.set()
+        while not self._closed.is_set():
+            while self._events:
+                yield self._events.pop(0)
+            if self._world.followed is not None:
+                self._world.followed.set()
+            self._closed.wait(0.001)
         raise ConnectionClosedOK(None, None)
 
     def close(self):
-        pass
+        self._closed.set()
 
 
 class ChromeHarness:
@@ -419,7 +463,8 @@ class ChromeHarness:
                 patch('engines.chrome_engine.connect', lambda *_a, **_k: _DevTools(world)), \
                 patch('engines.chrome_engine._NO_PAGE_SECONDS', 0), \
                 patch.object(utils, 'get_user_agent', return_value=world.user_agent):
-            return ChromeEngine(sessions=None)._solve_page(req, driver, method, timeout)
+            return ChromeEngine(sessions=None)._solve_page(
+                req, driver, method, timeout, _FormPost(req) if method == "POST" else None)
 
 
 # ---- Stealth ---------------------------------------------------------------
@@ -482,6 +527,7 @@ class _PlaywrightPage:
         self._request_handlers = []
         self._failure_handlers = []
         self._shown_handlers = []
+        self.world.on_clear = self._show_another_document
         self._serve_form = None
 
     @property
@@ -492,7 +538,13 @@ class _PlaywrightPage:
         return self.world.read_title()
 
     async def content(self):
-        return self.world.html
+        return self.world.read_html(self._show_another_document)
+
+    def _show_another_document(self):
+        for handler in self._response_handlers:
+            handler(_Response(self))
+        for shown in self._shown_handlers:
+            shown(self.main_frame)
 
     async def query_selector(self, selector):
         if "aboutNetError" in selector:
@@ -511,6 +563,9 @@ class _PlaywrightPage:
         if url == "about:blank":
             self.world.already_there = False
             self.world.left_page = True
+            if self.world.sends_on_leaving:
+                for follow in self._request_handlers:
+                    follow(_Request(self))
         if url == "about:blank" or self.world.already_there:
             return None
         self.world.navigations.append(1)
@@ -524,6 +579,11 @@ class _PlaywrightPage:
             route = _Route("document", url)
             await self._serve_form(route)
             self.world.forms.append((url, route.body))
+            if self.world.asks_for_form_again:
+                again = _Route("document", url)
+                await self._serve_form(again)
+                if again.body is not None:
+                    self.world.forms.append((url, again.body))
             self.world.order.append("form")
             if self.world.https_only:
                 self.world.final_url = None
@@ -535,6 +595,9 @@ class _PlaywrightPage:
                     handler(sent)
                 return
             raise Exception("Page.goto: NS_ERROR_UNKNOWN_HOST")
+        if self.world.passed_on:
+            for follow in self._request_handlers:
+                follow(_Request(self, redirected_from=_Request(self)))
         for handler in self._response_handlers:
             handler(_Response(self))
             # A subresource on the same page: another response, from a frame
@@ -562,7 +625,7 @@ class _PlaywrightPage:
 
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its own page for the target."""
-        assert not matches("https://example-site.tld/solverr-form")
+        assert not matches(form_url(self.world.url))
         if not matches(self.url):
             raise Exception("NS_BINDING_ABORTED")  # answered with nothing to show
         self.world.left_form += 1
@@ -641,6 +704,7 @@ class _Route:
     def __init__(self, kind, url):
         self.request = _RouteRequest(kind, url)
         self.aborted = False
+        self.body = None
 
     async def abort(self):
         self.aborted = True
@@ -659,8 +723,10 @@ class _RouteRequest:
 
 
 class _Request:
-    def __init__(self, page, navigation=True, failure=None):
+    def __init__(self, page, navigation=True, failure=None, redirected_from=None):
         self.failure = failure
+        self.url = page.world.url if redirected_from is None else page.url
+        self.redirected_from = redirected_from
         self.headers = {"user-agent": page.world.user_agent}
         self.frame = page.main_frame
         # The last document of a POST solve, unless a redirect turned it into a GET.

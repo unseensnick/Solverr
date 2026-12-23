@@ -86,7 +86,7 @@ _linked_zones_cache = None
 
 
 _PROXY_SCHEMES = {"http": "http", "https": "https", "socks4": "socks4", "socks5": "socks5",
-                  "socks": "socks5"}
+                  "socks": "socks5", "socks5h": "socks5", "socks4a": "socks4"}
 
 
 def proxy_to_config(proxy: Optional[dict]) -> Optional[dict]:

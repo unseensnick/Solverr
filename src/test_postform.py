@@ -9,7 +9,7 @@ Run: PYTHONPATH=src uv run --no-project python -m unittest test_postform
 import unittest
 from html.parser import HTMLParser
 
-from postform import build_post_html, form_url, is_form_page
+from postform import FORM_PATH, build_post_html, form_url, is_form_page
 
 URL = "https://example-site.tld/login"
 
@@ -109,14 +109,20 @@ class FormAddress(unittest.TestCase):
 
     def test_it_is_on_the_target_s_own_origin(self):
         self.assertEqual(form_url("https://example-site.tld:8443/a/b?c=d#e"),
-                         "https://example-site.tld:8443/solverr-form")
+                         "https://example-site.tld:8443" + FORM_PATH)
 
     def test_it_leaves_credentials_out(self):
         self.assertEqual(form_url("https://user:pw@example-site.tld/"),
-                         "https://example-site.tld/solverr-form")
+                         "https://example-site.tld" + FORM_PATH)
 
     def test_it_is_told_apart_from_the_site_s_own_pages(self):
         self.assertEqual([is_form_page(form_url(URL)), is_form_page(URL)], [True, False])
+
+
+class TextThatHasNoBytes(unittest.TestCase):
+
+    def test_half_a_character_does_not_stop_the_form(self):
+        self.assertIn('value="?"', build_post_html(URL, "a=\ud83d"))
 
 
 if __name__ == "__main__":

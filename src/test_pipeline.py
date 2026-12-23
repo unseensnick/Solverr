@@ -173,9 +173,12 @@ class PostDeliveredTest(unittest.TestCase):
     def test_a_challenge_or_a_block_in_front_of_the_site_is_not(self):
         for case in ({"found": Verdict.CHALLENGE, "title": CHALLENGE_TITLES[0]},
                      {"found": Verdict.CHALLENGE, "present": INTERSTITIAL_SELECTORS[:1]},
-                     {"found": Verdict.DENIED}):
+                     {"found": Verdict.DENIED, "title": "Attention Required! | Cloudflare"}):
             with self.subTest(**case):
                 self.assertFalse(self.delivered(**case))
+
+    def test_a_refusal_that_does_not_name_cloudflare_is_an_answer(self):
+        self.assertTrue(self.delivered(Verdict.DENIED, title="Access denied"))
 
     def test_a_challenge_behind_a_redirect_follows_an_accepted_form(self):
         self.assertTrue(self.delivered(Verdict.CHALLENGE, title=CHALLENGE_TITLES[0], redirected=True))
@@ -225,6 +228,7 @@ class SolveDeadlineTest(unittest.TestCase):
         # A request that cannot finish is still worth one attempt; the outer cap
         # stops it either way.
         self.assertEqual(budget.solve_deadline(100.0, 1.0), 101.0)
+        self.assertEqual(budget.solve_deadline(100.0, 60.0, 57.5), 101.0)
 
     def test_a_zero_budget_still_allows_one_second(self):
         self.assertEqual(budget.solve_deadline(100.0, 0.0), 101.0)

@@ -9,11 +9,14 @@ answers the request for `form_url` itself rather than fetching it from the site.
 A form on a `data:` page belongs to no site: it sent `Origin: null` and left out
 every SameSite cookie, the login a session holds among them.
 """
+import secrets
 from html import escape
 from urllib.parse import parse_qsl, quote, urlsplit
 
 FORM_CONTENT_TYPE = "text/html; charset=utf-8"
-FORM_PATH = "/solverr-form"
+# Not guessable, so that no site has a page there or redirects to it: the browser
+# would be given the form again, and submit it again.
+FORM_PATH = "/solverr-form-" + secrets.token_hex(8)
 
 
 def form_url(url: str) -> str:
@@ -25,6 +28,11 @@ def form_url(url: str) -> str:
 def is_form_page(url: str) -> bool:
     """Whether `url` is the form itself rather than anything the site served."""
     return url.startswith("data:") or urlsplit(url).path == FORM_PATH
+
+
+def is_https_upgrade(source: str, target: str) -> bool:
+    """Whether a redirect only repeats the address over https."""
+    return source.startswith("http://") and target == "https://" + source[len("http://"):]
 
 
 def data_form_url(url: str, post_data: str) -> str:
@@ -43,10 +51,12 @@ def require_an_answer(method: str, url: str) -> None:
 
 
 def build_post_html(url: str, post_data: str) -> str:
+    # JSON can carry half a surrogate pair, which has no UTF-8 form to send.
+    post_data = (post_data or "").encode("utf-8", "replace").decode("utf-8")
     # Hidden rather than text: a text input drops the line breaks in its value.
     fields = "".join(
         f'<input type="hidden" name="{escape(name)}" value="{escape(value)}">'
-        for name, value in parse_qsl((post_data or "").removeprefix("?"), keep_blank_values=True))
+        for name, value in parse_qsl(post_data.removeprefix("?"), keep_blank_values=True))
     # The referrer policy keeps the made-up path out of the Referer. submit() is
     # taken from the prototype because a field named "submit" replaces the form's.
     return f"""<!DOCTYPE html>

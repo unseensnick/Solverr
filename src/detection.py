@@ -29,7 +29,9 @@ CHALLENGE_TITLES = [
 ]
 CHALLENGE_SELECTORS = [
     # Cloudflare
-    '#cf-challenge-running', '.ray_id', '.attack-box', '#cf-please-wait', '#challenge-spinner', '#trk_jschal_js', '#turnstile-wrapper',
+    '#cf-challenge-running', '.ray_id', '.attack-box', '#cf-please-wait', '#challenge-spinner', '#trk_jschal_js',
+    # Not '#turnstile-wrapper', which upstream has: a site's own login form can
+    # carry it, and Chrome then waited for it to go until the request timed out.
     # Language-independent Cloudflare interstitial markers. The challenge title is
     # localized (e.g. "Vent litt ..." in Norwegian), so title matching alone misses
     # it when the browser locale isn't English; these are present regardless.
@@ -100,6 +102,11 @@ CHALLENGE_HTML_MARKERS = (
 def is_denied_title(title: str) -> bool:
     return any(title == denied or (title.startswith(denied) and "Cloudflare" in title)
                for denied in ACCESS_DENIED_TITLES)
+
+
+def is_cloudflare_block_title(title: str) -> bool:
+    """Whether a denied title is Cloudflare's own rather than one a site may use."""
+    return is_denied_title(title) and "Cloudflare" in title
 
 
 def is_challenge_title(title: str) -> bool:

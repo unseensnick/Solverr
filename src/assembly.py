@@ -41,6 +41,7 @@ from engines.base import SolveResult
 class Read(Enum):
     """A value only the engine can fetch. The order they appear in is the rule."""
     WAIT = auto()
+    DOCUMENT = auto()      # names the document being shown
     CHECK = auto()         # raises when the page is a block or an error page
     URL = auto()
     USER_AGENT = auto()
@@ -51,17 +52,35 @@ class Read(Enum):
     COOKIES = auto()       # already in the client's dialect
 
 
+# How often the page may replace itself while it is being read.
+_MAX_READINGS = 3
+
+
 def assembly(req, message: str):
     """Yield each read in the order it must happen, and build the result from it.
 
+    A page can redirect at any time, and the reads are separate round trips, so
+    they are all taken again when another document is shown by the last of them.
+
     Driven by `run` or `run_async` below rather than called directly.
     """
-    result = SolveResult()
-    result.status = 200
-    result.message = message
     if not req.returnOnlyCookies and req.waitInSeconds and req.waitInSeconds > 0:
         logging.info("Waiting %s seconds before returning the response...", req.waitInSeconds)
         yield Read.WAIT
+    shown = yield Read.DOCUMENT
+    for _ in range(_MAX_READINGS):
+        result = yield from _reading(req, message)
+        shown, before = (yield Read.DOCUMENT), shown
+        if shown == before:
+            return result
+        logging.info("The page was replaced while it was being read; reading it again")
+    raise Exception("The page kept being replaced while it was being read")
+
+
+def _reading(req, message: str):
+    result = SolveResult()
+    result.status = 200
+    result.message = message
     yield Read.CHECK
 
     result.url = yield Read.URL

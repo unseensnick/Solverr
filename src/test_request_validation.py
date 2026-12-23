@@ -76,10 +76,18 @@ class CookieShape(unittest.TestCase):
         validate_request_types(req)
         self.assertEqual(req.cookies, [{"name": "a", "value": "1"}])
 
-    def test_an_expiry_sent_as_text_is_read_as_a_number(self):
-        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "expiry": "1893456000"}]})
+    def test_an_expiry_is_passed_on_in_whole_seconds(self):
+        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "expiry": "1893456000.7"}]})
         validate_request_types(req)
         self.assertEqual(req.cookies[0]["expiry"], 1893456000)
+
+    def test_both_engines_get_one_expiry(self):
+        for sent, kept in (({"expires": 2}, {"expiry": 2}), ({"expires": 2, "expiry": 1}, {"expiry": 2}),
+                           ({"expires": -1}, {}), ({"expiry": -1}, {})):
+            with self.subTest(**sent):
+                req = V1RequestBase({"cookies": [{"name": "a", "value": "1", **sent}]})
+                validate_request_types(req)
+                self.assertEqual(req.cookies, [{"name": "a", "value": "1", **kept}])
 
     def test_a_cookie_solverr_returned_is_accepted(self):
         validate_request_types(V1RequestBase({"cookies": [

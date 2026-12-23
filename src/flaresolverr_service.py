@@ -13,6 +13,7 @@ from uuid import uuid1
 # nothing normalizes its way past the check. See _validate_url.
 _HTTP_URL = re.compile(r'^https?://', re.IGNORECASE)
 
+import budget
 import config
 import geo
 import redact
@@ -22,7 +23,7 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore, arriving, creating, destroy
+from sessions import SessionStore, arriving, creating, destroy, differs_from_session_proxy
 
 SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=utils.quit_driver,
                                 is_alive=utils.is_driver_alive)
@@ -207,7 +208,7 @@ def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
 
     if not req.session:
         req.session = str(uuid1())
-    with creating(req.session):
+    with creating(req.session, wait=config.stealth_start_timeout()):
         return _create_session(req, engine)
 
 
@@ -217,6 +218,11 @@ def _create_session(req: V1RequestBase, engine: str) -> V1ResponseBase:
     # here opened a second browser under the same id and reported it as new.
     for name in _available_engines():
         if _pool_has(name, req.session):
+            if differs_from_session_proxy(req.session, req.proxy):
+                # Reporting success would leave the client sure of an exit its
+                # requests do not use.
+                raise Exception("Session '%s' already exists with another proxy, or with none. Call "
+                                "sessions.destroy first." % req.session)
             return V1ResponseBase({
                 "status": STATUS_OK,
                 "message": "Session already exists.",
@@ -520,7 +526,10 @@ def _try_engines(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             # checkbox anyway, so the request is answered rather than refused.
             logging.info("Engine '%s' reaches a Turnstile checkbox on its own; "
                          "the tabs_till_verify count is not needed", engine.name)
-        share = remaining if is_last else remaining / (len(order) - i)
+        # The wait comes after the solve and in one piece: split along with the
+        # rest, one longer than an engine's share could never finish.
+        wait = min(budget.wait_seconds(req), remaining)
+        share = wait + (remaining - wait) / (len(order) - i)
         try:
             result = engine.solve(req, method, share)
         except Exception as e:

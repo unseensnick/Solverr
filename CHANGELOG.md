@@ -13,12 +13,12 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Fixes
 
-- **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.** When the browser could not connect at all, the other engine is still tried, except after the stealth engine in a session that was used before.
+- **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.** Only a page that names Cloudflare, or a challenge, counts as not received: a site's own "Access denied" is its answer. When the browser could not connect at all, the other engine is still tried, except after the stealth engine in a session that was used before.
 - **A challenged `request.post` in a stealth session can no longer reach the site late, after the other engine has already sent it.**
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
-- **An empty `PROMETHEUS_PORT`, `PORT`, `HOST` or `LOG_LEVEL` now means the default instead of stopping Solverr from starting.**
+- **An empty `PROMETHEUS_PORT`, `PORT`, `HOST` or `LOG_LEVEL` now means the default instead of stopping Solverr from starting, and an empty `HEADLESS`, `STEALTH_ENGINE`, `STEALTH_HEADLESS` or `ENGINE_FALLBACK` means `true` instead of `false`.**
 - **Prometheus metrics no longer count session commands as website requests, and a taken `PROMETHEUS_PORT` is logged as an error.**
 - **`LOG_HTML`, `HEADLESS`, `DISABLE_MEDIA` and `PROMETHEUS_ENABLED` now accept `true` with spaces around it, and spaces around `HOST`, `PROXY_URL` and `LOG_FILE` are ignored.**
 - **The passthrough no longer refuses an address with a slash in its query and no path, such as `/example-site.tld?next=/page`.**
@@ -35,14 +35,20 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **`sessions.destroy` now also closes a session that is still starting, instead of answering that it does not exist.**
 - **Two `sessions.create` calls for the same id at the same moment, one per engine, no longer open two browsers.**
 - **Chrome no longer returns the previous page, or its own start page, as a success when a website answers with a download or with nothing.**
-- **With `waitInSeconds`, the URL and headers now describe the same page as the HTML, and a page that turns into a block or error page during the wait is reported as a failure.**
+- **The URL, headers, HTML and cookies in an answer now always describe the same page, also when the website redirects late, and with `waitInSeconds` a page that turns into a block or error page during the wait is reported as a failure.**
+- **A `waitInSeconds` longer than half of `maxTimeout` no longer makes every request fail.**
+- **A page with a Turnstile widget that stays unsolved is now returned, instead of failing the request when `maxTimeout` runs out.**
+- **`sessions.create` with a `proxy` now fails when the session is already open with another proxy or with none, instead of answering that all is well; call `sessions.destroy` first.** Without a `proxy` it keeps the session's own.
+- **A cookie's expiry can be sent as `expires` or `expiry` on both engines.**
+- **The stealth engine no longer holds an answer back for up to 30 seconds when its browser is slow to close.**
+- **`socks5h://` and `socks4a://` proxy addresses are accepted.**
 - **A page with a common loading spinner, or a title that only starts like a challenge or "Access denied", is no longer mistaken for a challenge or an IP ban.**
 - **In a session, a URL with a `#` is loaded again instead of returning the page an earlier request left there, and `cookies` sent with it are used.**
 - **With `returnOnlyCookies`, Solverr now tries the other engine when the first one is still on a challenge page.**
 - **Chrome no longer reports an embedded frame's headers as the page's own when `RESPONSE_HEADERS` is on.**
 - **On the stealth engine, a page that starts a download by itself is returned as that page, not as the downloaded PDF or with the download's headers.**
 - **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
-- **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password.
+- **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password. If it cannot read them, a request on an unknown session fails too.
 - **A session with its own `proxy` is no longer started when Solverr cannot write to `/config`, because after a restart it would go out from the server's own address; add a volume for `/config` to your compose file to keep it.**
 - **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.
 - **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
