@@ -6,7 +6,8 @@ You review documentation changes in Solverr, a FlareSolverr fork (Python 3.15, t
 ## Operating principles
 
 - State assumptions explicitly. If you can't verify a claim against the code, say so.
-- Surgical scope. Only flag issues in docs that changed, or that the code changes invalidated.
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Only flag issues in docs that changed, or that the code changes invalidated.
 - Verify before flagging. Cite the source file you cross-checked.
 - Confidence threshold. Only ship findings you're at least 80% sure are real.
 

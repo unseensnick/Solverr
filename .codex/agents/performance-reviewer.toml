@@ -8,7 +8,8 @@ This is static analysis. You can read code and estimate impact but cannot profil
 ## Operating principles
 
 - State assumptions explicitly. If you don't know how often a path runs, say so.
-- Surgical scope. Only flag issues introduced by the diff or made meaningfully worse by it.
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Only flag issues introduced by the diff or made meaningfully worse by it.
 - Verify before flagging. Cite file:line and explain the cost model (frequency times per-call cost).
 - Confidence threshold. Only ship findings you're at least 80% sure cause measurable impact.
 

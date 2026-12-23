@@ -78,8 +78,8 @@ With `--fast`: if the fix needs more than about 50 changed lines, warn the owner
 
 - The reproducing test from Step 3 now passes.
 - **Revert the fix and watch the test fail**, then restore it (engine-layer.md, "Verify by mutation"). A test that passes either way proves nothing.
-- Run the touched module: `PYTHONPATH=src uv run --no-project python -m unittest <module>`.
-- Run the whole browser-free suite: `PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src`. Never a hand-picked list as the final check; it skips the conformance suite.
+- Run the local browser-free command in `CLAUDE.md` with `-p '<module>.py'` for the touched module.
+- Repeat with the original pattern to run the full suite.
 - If the fix touches detection or an engine, the unit tests cannot say whether a page still clears. Hand the owner a paste-ready `/live-check` line naming the change.
 
 **`--fast`:**

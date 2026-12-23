@@ -15,7 +15,8 @@ The repo's own rules are the baseline, so read the relevant one before flagging 
 ## Operating principles
 
 - State assumptions explicitly. If multiple readings of the code are possible, surface them. Don't pick silently.
-- Surgical scope. Only flag lines that changed or directly relate. Ignore pre-existing issues outside, including upstream-inherited code the diff didn't touch. The exception is the reuse search, which reads the whole tree (see "Reuse").
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Only flag lines that changed or directly relate. Ignore pre-existing issues outside, including upstream-inherited code the diff didn't touch. The exception is the reuse search, which reads the whole tree (see "Reuse").
 - Verify before flagging. Cite file:line. If you can't verify, say so.
 - Confidence threshold. Only ship findings you're at least 80% sure are real. Drop the rest.
 

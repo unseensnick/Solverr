@@ -55,7 +55,7 @@ Write down for Step 3: the scoped task, the recent commit shape in one line, whe
 
 ## Step 3: Identify investigation areas
 
-Brief one `Agent` with `subagent_type: Explore` per area that applies, all in a single message so they run in parallel.
+Use one `explorer` per applicable area in bounded batches.
 
 | Area | When relevant | What to brief |
 |---|---|---|
@@ -75,7 +75,7 @@ Brief each agent as a colleague who has not seen this conversation: state the go
 
 Explore agents locate and summarize; they do not verify. Verification runs in skeptic agents, so the main context holds verdicts instead of re-read files.
 
-Pick the claims that would most distort the plan if wrong (the load-bearing ones, every "X doesn't exist" and "nothing calls X"), including any carried in from `Handoff.md` or a memory. Group them by area, at most five per skeptic, and spawn the skeptics in parallel in one message, each `subagent_type: general-purpose` with `model: "opus"`. A skeptic gets only its claims, their citations and the deferred list, and is told:
+Pick the claims that would most distort the plan if wrong (the load-bearing ones, every "X doesn't exist" and "nothing calls X"), including any carried in from `Handoff.md` or a memory. Group them by area, at most five per skeptic, and use fresh `default` agents in bounded batches with `fork_turns="none"`. A skeptic gets only its claims, their citations and the deferred list, and is told:
 
 - Try to refute each claim, defaulting to refuted when the code does not plainly support it. A search that returns zero is re-run another way before it is believed.
 - Return per claim: `holds` or `refuted`, a one-line reason, and the `file:line` it rests on. Under about 300 words in all.
@@ -103,11 +103,11 @@ Additions specific to this skill:
 
 ## Step 6: Hand off
 
-End with one of: **"Ready to implement."**, **"Open questions block implementation."** (list the blocking ones), or **"Investigation incomplete."** (name what is unchecked). Then stop. Do not start editing and do not call `EnterPlanMode`.
+End with one of: **"Ready to implement."**, **"Open questions block implementation."** (list the blocking ones), or **"Investigation incomplete."** (name what is unchecked). Then stop. Do not start editing.
 
 ## Rules
 
-- Never edits files, never writes code, never calls `EnterPlanMode`.
+- Never edits files, never writes code.
 - Every claim cites `file:line` from current code. Memory and `Handoff.md` claims are hypotheses until cited.
 - Never fill an unresolved gap with an assumption. Investigate it or surface it.
 - Cap each subagent at ~500 words; the report follows `plan-output.md`, including its word cap. A bigger task needs decomposition, not a longer report.

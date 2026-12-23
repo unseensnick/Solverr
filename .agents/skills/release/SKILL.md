@@ -31,8 +31,8 @@ Flag anything in the block that could surprise an existing client, and make sure
 Stop and report rather than continuing if any of these fail:
 
 1. `git status` is clean apart from what you are about to commit, and the branch is `main`.
-2. The whole browser-free suite passes, never a hand-picked module list: `PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src`.
-3. Compile check: `uv run --no-project python -m py_compile src/*.py src/engines/*.py`.
+2. The whole browser-free suite passes using the local command in `CLAUDE.md`.
+3. Run the compile check in `CLAUDE.md` from the repository root.
 4. `[Unreleased]` actually has entries. An empty block means there is nothing to release.
 5. The version in `package.json` is the previous one, and no tag for the new version exists yet (`git tag -l v<version>`).
 6. If any solving code changed since the last release, `/live-check` has been run this session. If it has not, say so and ask whether to run it before cutting.

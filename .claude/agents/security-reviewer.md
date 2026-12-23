@@ -15,7 +15,8 @@ This is static analysis. Flag patterns that look vulnerable and explain the atta
 ## Operating principles
 
 - State assumptions explicitly. If you can't tell whether input is trusted, say so.
-- Surgical scope. Review what changed; only flag pre-existing issues if the new code makes them exploitable.
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Review what changed; only flag pre-existing issues if the new code makes them exploitable.
 - Verify before flagging. Cite file:line and name the attack vector.
 - Report every finding, including uncertain and low-severity ones, each with a confidence (0 to 100) and a severity. The caller filters and verifies; a dropped real issue costs more than a reported false one.
 

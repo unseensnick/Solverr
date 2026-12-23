@@ -11,10 +11,10 @@ FlareSolverr fork with two solving engines and automatic fallback. Cloudflare/DD
 ```bash
 docker compose up -d --build         # build + run (image bundles both browsers, ~2 GB)
 docker logs -f solverr               # logs (set LOG_LEVEL=debug for more)
-PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src   # browser-free suite, seconds; CI runs it
+uv run --no-project --isolated --python 3.14 --with-requirements requirements.txt --with-requirements test-requirements.txt python -B -m unittest discover -s src -p 'test_*.py' -t src   # local browser-free suite, CI uses Python 3.15
 bash .githooks/tests/run.sh          # the git hooks still reject what they claim to
 bash .claude/hooks/tests/run-all.sh  # the Claude Code guard hooks, against their fixtures
-uv run --no-project python -m py_compile src/*.py src/engines/*.py   # quick compile check
+uv run --no-project python -m compileall -q -l src src/engines   # quick compile check
 ```
 
 Python only through uv; there is no system Python. `src/tests.py` is upstream's suite: it needs a real browser and live sites. Whether a page still clears a real challenge is `/live-check`, never the unit tests.
