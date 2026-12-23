@@ -150,7 +150,7 @@ class PageInTheLogTest(unittest.TestCase):
         self.assertIn(SECRET, self.answer.solution.response)
 
     def test_log_html_still_writes_the_page(self):
-        logged = self.logged(LOG_HTML="true")
+        logged = self.logged(LOG_HTML=" True ")
         self.assertIn("<p>%s</p>" % SECRET, logged)
 
     def test_nothing_is_prepared_for_a_line_nobody_sees(self):

@@ -78,7 +78,7 @@ Solverr notes in `/config` which sessions had a proxy of their own, so that afte
 
 ## Is it healthy?
 
-The image reports its own health. `docker ps` shows `starting` for the first 90 seconds, then `healthy` once the API answers. The check calls `http://localhost:8191/health`, which answers `{"status": "ok"}`.
+The image reports its own health. `docker ps` shows `starting` until the first check, up to five minutes after the start, then `healthy` once the API answers. Failures in the first 90 seconds do not count. The check calls `/health` on the port and address Solverr listens on, which answers `{"status": "ok"}`.
 
 Healthy means the API is up. It does not prove that a solve would succeed, and Docker only reports health without acting on it: `restart: unless-stopped` does not restart a container that is stuck but still running.
 

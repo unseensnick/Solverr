@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from typing import Optional
 from urllib.parse import urlparse
 from uuid import uuid1
 
@@ -87,20 +88,31 @@ def health_endpoint() -> HealthResponse:
     return res
 
 
-def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
+def controller_v1_endpoint(req: Optional[V1RequestBase]) -> V1ResponseBase:
+    """Answer one request; None is a body that was not a JSON object."""
     start_ts = int(time.time() * 1000)
+    if req is None:
+        return _answer(_failure("The request body must be a JSON object."), start_ts)
     logged = redact.request(utils.object_to_dict(req), V1RequestBase.__annotations__)
     logging.info(f"Incoming request => POST /v1 body: {logged}")
     res: V1ResponseBase
     try:
         res = _controller_v1_handler(req)
     except Exception as e:
-        res = V1ResponseBase({})
-        res.__error_500__ = True
-        res.status = STATUS_ERROR
-        res.message = "Error: " + str(e)
-        logging.error(res.message)
+        res = _failure(str(e))
+    return _answer(res, start_ts)
 
+
+def _failure(message: str) -> V1ResponseBase:
+    res = V1ResponseBase({})
+    res.__error_500__ = True
+    res.status = STATUS_ERROR
+    res.message = "Error: " + message
+    logging.error(res.message)
+    return res
+
+
+def _answer(res: V1ResponseBase, start_ts: int) -> V1ResponseBase:
     res.startTimestamp = start_ts
     res.endTimestamp = int(time.time() * 1000)
     res.version = utils.get_flaresolverr_version()
@@ -152,7 +164,7 @@ def _cmd_request_get(req: V1RequestBase) -> V1ResponseBase:
     _validate_url(req.url)
     _validate_session_ttl(req)
     if req.postData is not None:
-        raise Exception("Cannot use 'postBody' when sending a GET request.")
+        raise Exception("Cannot use 'postData' when sending a GET request.")
     if req.returnRawHtml is not None:
         logging.warning("Request parameter 'returnRawHtml' was removed in FlareSolverr v2.")
     if req.download is not None:

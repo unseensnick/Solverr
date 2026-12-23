@@ -7,9 +7,13 @@ rather than answered on whichever engine happened to be the default.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_request_validation
 """
+import io
 import os
 import unittest
 
+from bottle import request
+
+import flaresolverr
 import flaresolverr_service
 from dtos import V1RequestBase
 from dtos import validate_request_types
@@ -273,6 +277,19 @@ class RequestTypesTest(unittest.TestCase):
     def test_a_boolean_is_not_accepted_as_a_number(self):
         with self.assertRaisesRegex(Exception, "Request parameter 'tabs_till_verify'"):
             self.check(tabs_till_verify=True)
+
+    def test_removed_parameters_are_ignored_whatever_they_hold(self):
+        validate_request_types(V1RequestBase(
+            {"cmd": "request.get", "userAgent": 5, "returnRawHtml": "no", "download": "false"}))
+
+    def test_a_body_that_is_not_an_object_gets_the_usual_error(self):
+        for body in (b'["x"]', b"[]", b"5", b"{broken"):
+            with self.subTest(body=body):
+                request.bind({"REQUEST_METHOD": "POST", "CONTENT_TYPE": "application/json",
+                              "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)})
+                answer = flaresolverr.controller_v1()
+                self.assertEqual((answer["status"], answer["message"]),
+                                 ("error", "Error: The request body must be a JSON object."))
 
     def test_the_deprecated_headers_object_is_accepted(self):
         # Prowlarr's form POST sends this shape; the field is never read.

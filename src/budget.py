@@ -27,7 +27,7 @@ def solve_deadline(started: float, timeout: float) -> float:
 
     Never returns less than a second of solving, even on a budget smaller than
     the margin: a request that cannot finish is still worth one attempt, and the
-    outer cap stops it either way.
+    engine's own cap on the solve stops it either way.
     """
     return started + max(1.0, timeout - SOLVE_MARGIN_SECONDS)
 
@@ -42,6 +42,6 @@ def remaining_share(started: float, timeout: float) -> float:
     to come out of the share rather than sit beside it.
 
     Never returns less than a second: a request that cannot finish is still
-    worth the attempt, and the controller's own deadline stops it either way.
+    worth the attempt, at the price of answering up to a second late.
     """
     return max(1.0, timeout - (time.monotonic() - started))

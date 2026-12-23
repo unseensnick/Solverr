@@ -36,15 +36,15 @@ _EXTENSION_LOAD_POLLS = 100
 
 
 def get_config_log_html() -> bool:
-    return os.environ.get('LOG_HTML', 'false').lower() == 'true'
+    return config.env_bool('LOG_HTML', False)
 
 
 def get_config_headless() -> bool:
-    return os.environ.get('HEADLESS', 'true').lower() == 'true'
+    return config.env_bool('HEADLESS', True)
 
 
 def get_config_disable_media() -> bool:
-    return os.environ.get('DISABLE_MEDIA', 'false').lower() == 'true'
+    return config.env_bool('DISABLE_MEDIA', False)
 
 
 def get_flaresolverr_version() -> str:
@@ -324,9 +324,14 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
 
     # save the patched driver to avoid re-downloads
     if driver_exe_path is None:
-        PATCHED_DRIVER_PATH = os.path.join(driver.patcher.data_path, driver.patcher.exe_name)
-        if PATCHED_DRIVER_PATH != driver.patcher.executable_path:
-            shutil.copy(driver.patcher.executable_path, PATCHED_DRIVER_PATH)
+        saved_path = os.path.join(driver.patcher.data_path, driver.patcher.exe_name)
+        try:
+            if saved_path != driver.patcher.executable_path:
+                shutil.copy(driver.patcher.executable_path, saved_path)
+            PATCHED_DRIVER_PATH = saved_path
+        except OSError:
+            # The browser runs either way; the next launch downloads it again.
+            logging.warning("Could not keep the patched chromedriver", exc_info=True)
 
     # selenium vanilla
     # options = webdriver.ChromeOptions()

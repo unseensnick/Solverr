@@ -40,14 +40,14 @@ Opens a URL, clears any challenge, and returns the page.
 | `url` | Required. Only `http://` and `https://` URLs are accepted. |
 | `engine` | Optional. `chrome`, `stealth`, or `auto` (the default). See [Fallback](how-it-works.md#fallback-trying-the-other-engine). |
 | `session` | Optional. Reuse a session's browser. Without it, Solverr starts a browser for this request and closes it afterwards. |
-| `session_ttl_minutes` | Optional. Rebuild the session's browser if it is older than this many minutes. |
-| `maxTimeout` | Optional, default 60000. The most time the whole request may take, in milliseconds, starting a browser included. A fallback to the other engine shares it instead of getting a fresh one. Capped at `MAX_TIMEOUT_MS` (180000 by default), and so is the default when this field is not sent. |
+| `session_ttl_minutes` | Optional. Rebuild the session's browser if it is older than this many minutes and no other request is using it. `0` means no limit. |
+| `maxTimeout` | Optional, default 60000. The most time the whole request may take, in milliseconds, starting a browser included. Closing the browser afterwards can add a few seconds. A fallback to the other engine shares it instead of getting a fresh one. Capped at `MAX_TIMEOUT_MS` (180000 by default), and so is the default when this field is not sent. |
 | `cookies` | Optional. Cookies to set before the page loads, for example `"cookies": [{"name": "a", "value": "1"}]`. Both must be strings, and an optional `sameSite` is `Strict`, `Lax` or `None`. |
 | `returnOnlyCookies` | Optional, default false. Return only the cookies, without the page body or headers. |
 | `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. |
 | `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL is a scheme (`http://`, `https://`, `socks4://` or `socks5://`), a host and a port. On Chrome a `socks4://` proxy has to support SOCKS4a. With a password: `{"url": "...", "username": "user", "password": "pass"}`. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with. A request that creates the session gives it this proxy. |
 | `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. The response describes the page as it is after the wait. Not used with `returnOnlyCookies`. |
-| `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request: a session does not keep blocking them afterwards. |
+| `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request. Chrome goes by the file extension in the address, so it still loads an image or font whose address has none. A session does not keep blocking them afterwards. |
 | `tabs_till_verify` | Optional, Chrome engine only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
 
 ### What comes back

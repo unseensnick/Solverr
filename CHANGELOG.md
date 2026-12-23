@@ -17,6 +17,16 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
+- **An empty `PROMETHEUS_PORT`, `PORT`, `HOST` or `LOG_LEVEL` now means the default instead of stopping Solverr from starting.**
+- **Prometheus metrics no longer count session commands as website requests, and a taken `PROMETHEUS_PORT` is logged as an error.**
+- **`LOG_HTML`, `HEADLESS`, `DISABLE_MEDIA` and `PROMETHEUS_ENABLED` now accept `true` with spaces around it, like the other settings.**
+- **The passthrough no longer refuses an address with a slash in its query and no path, such as `/example-site.tld?next=/page`.**
+- **Passthrough requests waiting for the same page no longer wait for the slowest client to receive it.**
+- **A `/v1` body that is not a JSON object now gets the usual error answer with `status` and `message`.**
+- **`userAgent`, `returnRawHtml` and `download`, which FlareSolverr removed, no longer fail a request whatever value they hold.**
+- **Stopping the container no longer leaves browser profiles behind in `/tmp`, where they piled up with each restart.**
+- **The container no longer reports itself unhealthy when `HOST` is set to a single address.**
+- **`PASSTHROUGH_PORT` in the compose file now publishes the port the passthrough listens on.**
 - **A session whose browser crashed gets a new one on its next request, instead of failing every request until it is destroyed.** The cookies of the crashed browser are lost.
 - **Destroying a session while a request is using it now lets that request finish, instead of failing it or sending it out from the server's own address.**
 - **A request waiting for a busy session no longer fails when the request before it times out.**

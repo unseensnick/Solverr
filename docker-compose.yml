@@ -6,7 +6,7 @@ services:
       - "${PORT:-8191}:8191"
       # Passthrough proxy. Only needed to reach it from the host; containers on
       # the same Docker network reach it by service name without publishing.
-      # - "${PASSTHROUGH_PORT:-8888}:8888"
+      # - "${PASSTHROUGH_PORT:-8888}:${PASSTHROUGH_PORT:-8888}"
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_HTML=${LOG_HTML:-false}

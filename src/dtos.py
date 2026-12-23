@@ -81,8 +81,11 @@ _TYPE_OVERRIDES = {
     # FlareSolverr only warns and ignores it. Legacy clients such as Prowlarr
     # still send an object here (its HeadersPost), which the `list` annotation
     # above would reject outright. Exempt it rather than break a client that
-    # isn't wrong.
+    # isn't wrong. The other parameters removed with it are ignored the same way.
     'headers': None,
+    'userAgent': None,
+    'returnRawHtml': None,
+    'download': None,
 }
 
 _TYPE_NAMES = {
