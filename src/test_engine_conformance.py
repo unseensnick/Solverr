@@ -277,6 +277,13 @@ class EngineConformanceTest(unittest.TestCase):
                                       method="POST", postData="a=1")
                     self.assertEqual(harness.request.post_sent, was_written)
 
+    def test_a_form_page_the_site_was_asked_for_leaves_a_connection_behind(self):
+        # An https-only site: the first load got past the route (stealth only).
+        with self.assertRaises(Exception):
+            HARNESSES[1].solve(World(url="http://example-site.tld/a", https_only=True,
+                                     unreachable=True), method="POST", postData="a=1")
+        self.assertTrue(HARNESSES[1].request.post_sent)
+
     def test_a_post_redirected_to_a_block_page_is_reported_as_sent(self):
         # The site took the form; only the page it led to is blocked.
         for harness in HARNESSES:

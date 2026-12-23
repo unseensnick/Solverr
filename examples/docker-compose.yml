@@ -28,4 +28,9 @@ services:
     shm_size: 512mb                              # keep: the browsers need the extra shared memory
     # tmpfs:                                     # optional: browser profiles in memory, not on disk
     #   - /tmp:size=1g,mode=1777                 # size it for your sessions, see docs/troubleshooting.md
+    volumes:
+      - config:/config                           # keep: which sessions had a proxy of their own
     restart: unless-stopped                      # start again after a reboot
+
+volumes:
+  config:

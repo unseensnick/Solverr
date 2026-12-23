@@ -73,7 +73,6 @@ _ARRIVING: dict = {}
 # proxy, and the next request used to go out from the server's own address. A
 # hash of the id and nothing else, so no proxy password is ever written to disk.
 _marks: "Optional[OrderedDict[str, None]]" = None
-_marks_are_kept = True
 _MARKS_KEPT = 10000
 
 # Told apart from "remembered as having no proxy": a session created without one
@@ -131,52 +130,37 @@ def _loaded_marks() -> "OrderedDict[str, None]":
 
 
 def _set_mark(session_id: str, marked: bool) -> None:
-    """Note whether an id has a proxy of its own. The caller must hold the lock."""
+    """Note whether an id has a proxy of its own. The caller must hold the lock.
+
+    Raises when it has one and that cannot be noted: after a restart its next
+    request would go out from the server's own address, and by then nothing is
+    left that could tell.
+    """
     marks, mark = _loaded_marks(), _mark_of(session_id)
-    if (mark in marks) == marked and _marks_are_kept:
+    if (mark in marks) == marked:
         return
     if marked:
         marks[mark] = None
         while len(marks) > _MARKS_KEPT:
             marks.popitem(last=False)
     else:
-        marks.pop(mark, None)
-    try:
-        _save_marks()
-    except OSError as e:
-        logging.warning("Could not note which sessions have a proxy, so after a restart they go out "
-                        "without it: %s", type(e).__name__)
-
-
-def _save_marks() -> None:
-    """Write the marks to their file, if there is one. The caller must hold the lock."""
-    global _marks_are_kept
+        del marks[mark]
     path = config.session_marks_file()
     if path is None:
         return
-    _marks_are_kept = False
-    with open(path + ".new", "w", encoding="ascii") as kept:
-        kept.write("\n".join(_loaded_marks()))
-    os.replace(path + ".new", path)
-    _marks_are_kept = True
-
-
-def require_kept_marks(proxy: Optional[dict]) -> None:
-    """Refuse a session with a proxy of its own that a restart would lose sight of.
-
-    Its next request would then go out from the server's own address, and by then
-    nothing is left that could tell.
-    """
-    if not proxy or proxy == config.env_proxy():
-        return
-    with _PROXY_BY_ID_LOCK:
-        try:
-            _save_marks()
-        except OSError as e:
-            raise Exception("Solverr cannot write to %s (%s), so after a restart it could not tell that "
-                            "this session has a proxy of its own. Make that folder writable for the "
-                            "user Solverr runs as, or set PROXY_URL instead."
-                            % (os.path.dirname(config.session_marks_file()), type(e).__name__)) from None
+    try:
+        with open(path + ".new", "w", encoding="ascii") as kept:
+            kept.write("\n".join(marks))
+        os.replace(path + ".new", path)
+    except OSError as e:
+        if not marked:
+            logging.warning("Could not note that a session no longer has a proxy: %s", type(e).__name__)
+            return
+        del marks[mark]
+        raise Exception("Solverr cannot write to %s (%s), so after a restart it could not tell that "
+                        "this session has a proxy of its own. Make that folder writable for the user "
+                        "Solverr runs as, or set PROXY_URL instead."
+                        % (os.path.dirname(path), type(e).__name__)) from None
 
 
 def _remember_proxy(session_id: str, proxy: Optional[dict]) -> None:
@@ -234,8 +218,9 @@ def proxy_for(session_id: str, proxy: Optional[dict]) -> Optional[dict]:
 def arriving(session_id: str, proxy: Optional[dict]):
     """The proxy of a request naming this session, the same for all that come at once.
 
-    Two first requests with different proxies otherwise each kept their own, and
-    the second was refused for the session the first one made.
+    One that names no proxy joins the request that is starting the session. One
+    that names another is refused: whose session it becomes is not settled yet,
+    so it can neither be sent through its own proxy nor through the other.
     """
     proxy = proxy_for(session_id, proxy)
     with _PROXY_BY_ID_LOCK:
@@ -244,6 +229,9 @@ def arriving(session_id: str, proxy: Optional[dict]):
         # What is remembered was settled by a create or a request before.
         settled = _PROXY_BY_ID.get(session_id, entry[0])
     try:
+        if proxy != settled and proxy and proxy != config.env_proxy():
+            raise Exception("Another request is starting session '%s' with another proxy, or with "
+                            "none. Call sessions.create with the proxy first." % session_id)
         yield settled
     finally:
         with _PROXY_BY_ID_LOCK:

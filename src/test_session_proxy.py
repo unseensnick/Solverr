@@ -163,12 +163,23 @@ class SessionProxy(unittest.TestCase):
             store.create("newest", None)
         self.assertIsNone(sessions.proxy_for("open", PROXY))
 
-    def test_first_requests_that_come_together_share_one_proxy(self):
-        other = {"url": "http://someone-elses:1"}
-        with sessions.arriving("s", PROXY) as first, sessions.arriving("s", other) as second:
-            self.assertEqual((first, second), (PROXY, PROXY))
-        with sessions.arriving("s", other) as later:
-            self.assertEqual(later, other)
+    def test_a_request_without_a_proxy_joins_the_one_starting_the_session(self):
+        with sessions.arriving("s", PROXY), sessions.arriving("s", None) as second:
+            self.assertEqual(second, PROXY)
+        with sessions.arriving("s", None) as later:
+            self.assertIsNone(later)
+
+    def test_a_request_with_another_proxy_does_not(self):
+        for first in (None, {"url": "http://someone-elses:1"}):
+            with self.subTest(first=first), sessions.arriving("s", first), \
+                    self.assertRaisesRegex(Exception, "Another request is starting"):
+                with sessions.arriving("s", PROXY):
+                    pass
+
+    def test_a_request_for_a_session_that_exists_takes_its_proxy(self):
+        store_with(_Builder()).create("s", None)
+        with sessions.arriving("s", PROXY) as settled:
+            self.assertIsNone(settled)
 
     def test_a_destroyed_session_does_not_pass_its_proxy_to_the_next(self):
         other = {"url": "http://someone-elses:1"}
@@ -304,7 +315,7 @@ class AfterARestart(unittest.TestCase):
     @staticmethod
     def restart():
         sessions._PROXY_BY_ID.clear()
-        sessions._marks, sessions._marks_are_kept = None, True
+        sessions._marks = None
 
     def test_a_session_that_had_a_proxy_is_refused_instead_of_going_direct(self):
         self.store.create("s", PROXY)
@@ -388,32 +399,20 @@ class AfterARestart(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "doesn't exist"):
             flaresolverr_service._cmd_sessions_destroy(V1RequestBase({"cmd": "sessions.destroy"}))
 
-    def test_a_session_whose_proxy_cannot_be_noted_is_not_created(self):
+    def test_a_session_whose_proxy_cannot_be_noted_is_not_started(self):
         self.file = os.path.join(self.file, "missing", "sessions")
-        store = SessionStore(self.builder, teardown=None)
-        asked = [("own", PROXY), ("none", None)]
-        with patch.object(flaresolverr_service, "SESSIONS_STORAGE", store):
-            with self.assertRaisesRegex(Exception, "cannot write"):
-                flaresolverr_service._create_session(V1RequestBase(
-                    {"session": asked[0][0], "proxy": asked[0][1]}), "chrome")
-            flaresolverr_service._create_session(V1RequestBase({"session": asked[1][0]}), "chrome")
+        for start in (lambda: self.store.create("s", PROXY), lambda: self.store.get("s", proxy=PROXY)):
+            with self.subTest(), self.assertRaisesRegex(Exception, "cannot write"):
+                start()
+        self.store.create("without", None)
         self.assertEqual(self.builder.proxies, [None])
 
-    def test_a_note_that_failed_is_written_with_the_next(self):
-        good, self.file = self.file, os.path.join(self.file, "missing", "sessions")
-        with self.assertLogs(level="WARNING"):
-            self.store.create("s", PROXY)
-        self.file = good
-        self.store.create("other", None)
-        self.restart()
-        with self.assertRaises(Exception):
-            sessions.proxy_for("s", None)
-
-    def test_an_unwritable_folder_does_not_stop_a_request(self):
+    def test_a_session_already_noted_is_rebuilt_whatever_the_folder(self):
+        self.store.create("s", PROXY)
+        self.store.close(self.store.take("s"))
         self.file = os.path.join(self.file, "missing", "sessions")
-        with self.assertLogs(level="WARNING"):
-            _session, fresh = self.store.get("s", proxy=PROXY)
-        self.assertTrue(fresh)
+        self.store.get("s")
+        self.assertEqual(self.builder.proxies, [PROXY, PROXY])
 
 
 class ChromeSessionTimezone(unittest.TestCase):

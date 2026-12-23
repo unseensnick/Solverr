@@ -22,7 +22,12 @@ Solverr runs as a Docker container. The image already contains both browsers it 
        ports:
          - "8191:8191"
        shm_size: 512mb
+       volumes:
+         - config:/config
        restart: unless-stopped
+
+   volumes:
+     config:
    ```
 
    [examples/docker-compose.yml](../examples/docker-compose.yml) is the same file with every line explained.
@@ -54,6 +59,7 @@ docker run -d \
   --name=solverr \
   -p 8191:8191 \
   --shm-size=512m \
+  -v solverr-config:/config \
   --restart unless-stopped \
   ghcr.io/unseensnick/solverr:latest
 ```
@@ -74,7 +80,7 @@ Solverr has no password. Anyone who can reach port 8191 can make it open any web
 
 ## Keep the config folder
 
-Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there: if it cannot, `sessions.create` with a `proxy` of its own is refused, and the error names the folder. The compose file keeps the folder in a named volume. If you use `docker run`, or a compose file of your own, add one (`-v solverr-config:/config`): without it the folder is lost when you remove the container. You only need this if you create sessions with their own `proxy`.
+Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there: if it cannot, a session with a `proxy` of its own is not started, and the error names the folder. The compose files here keep the folder in a named volume. So does the `docker run` command. If you set Solverr up earlier, add the `volumes:` lines or the `-v` option from above. Without them the folder is lost when you remove the container. You only need this if you create sessions with their own `proxy`.
 
 ## Is it healthy?
 

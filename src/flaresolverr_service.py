@@ -22,7 +22,7 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore, arriving, creating, destroy, require_kept_marks
+from sessions import SessionStore, arriving, creating, destroy
 
 SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=utils.quit_driver,
                                 is_alive=utils.is_driver_alive)
@@ -223,7 +223,6 @@ def _create_session(req: V1RequestBase, engine: str) -> V1ResponseBase:
                 "session": req.session
             })
 
-    require_kept_marks(req.proxy)
     if engine == 'stealth':
         if STEALTH_ENGINE is None:
             raise Exception("Stealth engine is not available (STEALTH_ENGINE disabled or dependencies missing).")

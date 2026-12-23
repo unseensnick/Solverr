@@ -629,6 +629,7 @@ class StealthEngine(Engine):
             def downloaded(_download):
                 give_up()
 
+            nonlocal is_first_use
             served = False
 
             async def serve_form(route):
@@ -651,6 +652,9 @@ class StealthEngine(Engine):
                     target.on("download", downloaded)
                     form = form_url(req.url)
                     await load_form(target, form)
+                    # Not served, it went to the site and may have left a
+                    # connection open, which note_failure rules out.
+                    is_first_use = is_first_use and served
                     if not served and urlsplit(target.url).scheme != urlsplit(form).scheme:
                         # A site known to be https-only: the browser redirects
                         # itself there, past the route.
