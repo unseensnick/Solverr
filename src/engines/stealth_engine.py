@@ -248,7 +248,12 @@ class StealthContext:
             # goto() with "interrupted by another navigation" before any solving
             # starts. Chrome loads the same http:// URL and solves it.
             extra_prefs={"devtools.jsonview.enabled": False,
-                         "dom.security.https_first": False},
+                         "dom.security.https_first": False,
+                         # The library turned site isolation on after 0.7.2.
+                         # With it, a widget on a 3D-transformed page is never
+                         # drawn, so no press can solve it.
+                         "fission.autostart": False,
+                         "fission.webContentIsolationStrategy": 0},
         )
         # The library re-measures the exit before the first context, and every
         # two minutes after, and refuses to go on if the address changed. A

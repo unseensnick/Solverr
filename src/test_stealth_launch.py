@@ -43,6 +43,19 @@ class RotatingProxyTest(unittest.TestCase):
             _launch(enter, PROXY)
 
 
+class SiteIsolationTest(unittest.TestCase):
+
+    def test_a_cross_site_frame_shares_the_page_process(self):
+        # In its own process, a Turnstile widget on a 3D-transformed page is
+        # never drawn and no press reaches it.
+        async def enter(ip):
+            self.prefs = ip._extra_prefs
+            return Mock(new_context=AsyncMock(return_value=Mock(new_page=AsyncMock())))
+        _launch(enter)
+        self.assertIs(self.prefs.get("fission.autostart"), False)
+        self.assertEqual(self.prefs.get("fission.webContentIsolationStrategy"), 0)
+
+
 class LaunchErrorTest(unittest.TestCase):
 
     def _message(self, text, proxy=None):
