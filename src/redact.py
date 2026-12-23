@@ -6,9 +6,13 @@ which cookies, headers and form fields there were) while replacing the values th
 credentials: a proxy password, cookie values, Cookie and Set-Cookie headers, form field values,
 and the Turnstile token.
 """
+import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
 REDACTED = "<redacted>"
+
+_URL_IN_TEXT = re.compile(r"(https?://)(?:[^/\s?#@]*@)?([^/\s?#]+)\S*")
+_PATH_IN_TEXT = re.compile(r"(with url: )\S+")
 
 _SECRET_KEYS = {"password", "turnstile_token"}
 _SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}
@@ -100,6 +104,21 @@ def proxy_text(value, proxy_config):
     if isinstance(server, str) and server:
         value = value.replace(server, url(server))
     return value
+
+
+def service_urls(value):
+    """Text naming lookup services, with each URL cut down to its host.
+
+    A GEO_IP_LOOKUP_URLS entry can carry a token in its userinfo, path or query,
+    and a failed lookup lists every service it tried in full. requests also
+    quotes the path alone ("with url: /ip?token=...").
+    """
+    return _PATH_IN_TEXT.sub(r"\1" + REDACTED, _URL_IN_TEXT.sub(r"\1\2", value))
+
+
+def library_error(error, proxy_config):
+    """An invisible_core exception's message, safe for a log line or a /v1 reply."""
+    return service_urls(proxy_text(str(error), proxy_config))
 
 
 def _password_in(value):

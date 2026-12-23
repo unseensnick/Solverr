@@ -229,6 +229,19 @@ class ChallengeWait(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await wait_until_cleared(page))
 
     @fast_clock
+    async def test_a_page_that_clears_under_the_click_is_solved(self):
+        # The page leaves while the press is still being delivered.
+        page = FakePage([INTERSTITIAL], container_box=CHECKBOX_ROW)
+
+        async def click(_x, _y):
+            page._rounds = [CLEARED]
+            raise Exception("Mouse.click: the page did not handle mouse event 40 within 5 s")
+
+        page.mouse.click = click
+
+        self.assertTrue(await wait_until_cleared(page))
+
+    @fast_clock
     async def test_a_marker_vanishing_between_rounds_is_not_a_solved_challenge(self):
         page = FakePage([CHALLENGED, CLEARED, CHALLENGED])
 
@@ -373,11 +386,44 @@ class ReloadingThePage(unittest.TestCase):
             StealthHarness().solve(world, timeout=1.0, method=method, postData="a=b")
         return world, str(caught.exception)
 
+    def test_a_site_that_answers_before_the_form_settles_is_not_an_error(self):
+        async def goto(page, url, **_kwargs):
+            raise Exception("Page.goto: Navigation to \"data:\" is interrupted by another navigation")
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto):
+            result = StealthHarness().solve(World(), method="POST", postData="a=b")
+        self.assertEqual(result.status, 200)
+
     def test_the_browsers_own_error_page_is_not_a_result(self):
         for method in ("GET", "POST"):
             with self.subTest(method=method), self.assertRaises(Exception) as caught:
                 StealthHarness().solve(World(error_page=True), method=method, postData="a=b")
             self.assertIn("Navigation failed", str(caught.exception))
+
+    def test_a_post_answered_with_no_page_does_not_use_up_the_time_limit(self):
+        # The library leaves the wait for the next page running after a 204 or a
+        # download, and only reports what became of the request.
+        submit = SimpleNamespace(is_navigation_request=lambda: True)
+        for event, about in (("requestfailed", submit), ("download", object())):
+            handlers = {}
+
+            async def goto(page, _url, **_kwargs):
+                submit.frame = page.main_frame
+                page.world.final_url = "data:text/html;charset=utf-8,<form>"
+                handlers[event](about)
+
+            async def wait_for_url(_page, _matches, **_kwargs):
+                await asyncio.sleep(30)
+
+            def on(_page, name, handler):
+                handlers[name] = handler
+
+            with self.subTest(event=event), \
+                    patch.multiple(engine_fakes._PlaywrightPage, goto=goto, wait_for_url=wait_for_url, on=on), \
+                    patch.object(stealth_engine, "_NO_PAGE_SECONDS", 0.01, create=True), \
+                    self.assertRaises(Exception) as caught:
+                StealthHarness().solve(World(), timeout=2.0, method="POST", postData="a=b")
+            self.assertIn("without a page", str(caught.exception))
 
     def test_a_form_that_never_loads_fails_without_quoting_its_fields(self):
         async def goto(_page, url, timeout=0, **_kwargs):

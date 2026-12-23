@@ -9,7 +9,9 @@ across requests.
 """
 import asyncio
 import base64
+import importlib
 import logging
+import math
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -17,8 +19,9 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 from typing import List, Optional, Tuple
 
+from invisible_playwright._pw.async_api import Page as VendoredPage
 from invisible_playwright.async_api import InvisiblePlaywright
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright_captcha import CaptchaType, ClickSolver, FrameworkType, TwoCaptchaSolver
 
 import assembly
@@ -26,6 +29,7 @@ import budget
 import config
 import geo
 import pipeline
+import redact
 import utils
 from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
@@ -42,6 +46,10 @@ _NETWORKIDLE_MS = 5000
 # session's reused tab, a repeated POST to a hostname that does not exist left it
 # loading for good, so it does not get the whole maxTimeout.
 _FORM_LOAD_MS = 10000
+
+# How long a page may still take to appear once the browser has dropped the
+# submitted request. One that is only being replaced appears at once.
+_NO_PAGE_SECONDS = 2.0
 
 # What disableMedia blocks. Playwright names resource types, Chrome matches URL
 # patterns (_MEDIA_BLOCK_URLS there), and both spell out the same three kinds:
@@ -117,6 +125,14 @@ _ERROR_PAGE_SELECTOR = 'link[href="chrome://global/skin/aboutNetError.css"]'
 # and harmless for non-interactive interstitials (no checkbox to click). We handle
 # the solve outcome ourselves, so quiet its internal noise to keep logs readable.
 logging.getLogger("playwright_captcha").setLevel(logging.CRITICAL)
+
+# invisible-playwright drives a vendored copy of Playwright, so its pages are not
+# instances of the class playwright-captcha checks for, and both Cloudflare
+# readers would report no sitekey. They accept a second page class, meant for
+# patchright, which is not installed here.
+for _kind in ("cloudflare_interstitial", "cloudflare_turnstile"):
+    importlib.import_module(
+        "playwright_captcha.captchas.%s.detect_data" % _kind).PatchrightPage = VendoredPage
 
 
 # Keys Playwright's add_cookies accepts. Anything else (notably Selenium's
@@ -229,8 +245,8 @@ class StealthContext:
             timezone=timezone,
             # Concrete rather than "auto" so this browser and Chrome get the
             # same country, and so the library resolves no language of its own.
-            # Behind a proxy it still looks up the exit IP on every launch, which
-            # is non-fatal there.
+            # It still looks up the exit IP on every launch, and a service that
+            # does not answer is non-fatal there.
             locale=language,
             # Firefox renders application/json in a built-in viewer, so
             # page.content() would hand back the viewer's markup instead of the
@@ -242,11 +258,27 @@ class StealthContext:
             # starts. Chrome loads the same http:// URL and solves it.
             extra_prefs={"devtools.jsonview.enabled": False,
                          "dom.security.https_first": False,
+                         # The library turned site isolation on after 0.7.2.
+                         # With it, a widget on a 3D-transformed page is never
+                         # drawn, so no press can solve it.
+                         "fission.autostart": False,
+                         "fission.webContentIsolationStrategy": 0,
                          # WebRTC otherwise sends UDP straight to any server a
                          # page names, which shows that server the real address.
                          "media.peerconnection.ice.proxy_only": self.proxy_config is not None},
         )
-        self.browser = await self._ip.__aenter__()
+        # The library re-measures the exit before the first context, and every
+        # two minutes after, and refuses to go on if the address changed. A
+        # proxy that rotates per connection changes it every time, and the zone
+        # and language here follow the country, not the address.
+        self._ip._ultimo_controllo_uscita = math.inf
+        try:
+            self.browser = await self._ip.__aenter__()
+        except TimeoutError:
+            raise
+        except Exception as e:
+            # Its messages quote the proxy and the lookup services in full.
+            raise Exception(redact.library_error(e, self.proxy_config)) from None
         self.context = await self.browser.new_context()
         self.page = await self.context.new_page()
         # Capture the UA now, on the blank page: challenge pages set a strict CSP
@@ -456,24 +488,57 @@ class StealthEngine(Engine):
             target.on("response", remember_main_response)
             instrumented.append((target, block_handler, remember_main_response))
 
+        async def submit_form(target):
+            """Submit the POST and wait for the site's answer to replace the form.
+
+            An answer with no page in it, a 204 or a download, never does, and
+            this library then waits on without an error. What it does report is
+            the request being dropped, or the download.
+            """
+            def give_up(request=None):
+                try:
+                    ours = request is None or (request.is_navigation_request()
+                                               and request.frame is target.main_frame)
+                    if ours and target.url.startswith("data:"):
+                        limit.reschedule(asyncio.get_running_loop().time() + _NO_PAGE_SECONDS)
+                except Exception:
+                    logging.debug("could not classify a dropped request", exc_info=True)
+
+            def downloaded(_download):
+                give_up()
+
+            try:
+                async with asyncio.timeout(None) as limit:
+                    # Before the form loads, because it submits itself at once.
+                    target.on("requestfailed", give_up)
+                    target.on("download", downloaded)
+                    try:
+                        await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
+                                          wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
+                    except Exception as e:
+                        # The answer may arrive before the form page has finished
+                        # loading. Any other message quotes the form, field values
+                        # included, and is logged.
+                        if not any(sign in str(e) for sign in _INTERRUPTED):
+                            raise Exception(
+                                f"The POST form could not be submitted: {type(e).__name__}") from None
+                    # The form page is a loaded document too, so a load state alone is
+                    # met before the submit has gone anywhere and a slow answer left
+                    # the form itself to be returned as the page.
+                    await target.wait_for_url(lambda url: not url.startswith("data:"),
+                                              wait_until="commit", timeout=0)
+            except TimeoutError:
+                require_an_answer(method, target.url)
+            finally:
+                target.remove_listener("requestfailed", give_up)
+                target.remove_listener("download", downloaded)
+
         async def navigate(target, wait_until="domcontentloaded"):
             # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
-                try:
-                    await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                      wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
-                except Exception as e:
-                    # The library's message quotes the form, field values included,
-                    # and this one is logged.
-                    reason = next((sign for sign in _INTERRUPTED if sign in str(e)), type(e).__name__)
-                    raise Exception(f"The POST form could not be submitted: {reason}") from None
-                # The form page is a loaded document too, so a load state alone is
-                # met before the submit has gone anywhere and a slow answer left
-                # the form itself to be returned as the page.
-                await target.wait_for_url(lambda url: not url.startswith("data:"),
-                                          wait_until="commit", timeout=0)
+                await submit_form(target)
                 try:
                     await target.wait_for_load_state("domcontentloaded", timeout=_NETWORKIDLE_MS)
                 except PlaywrightTimeoutError:
@@ -833,7 +898,8 @@ class StealthEngine(Engine):
         """Fail when Firefox is showing its own error page instead of the site's.
 
         Some failed loads raise nothing: measured, a response whose encoding is
-        corrupt, and a POST to a port Firefox refuses to open.
+        corrupt, and a POST to a port Firefox refuses to open. This library
+        version also ends the wait for any failed POST quietly on that page.
         """
         try:
             failed = await page.query_selector(_ERROR_PAGE_SELECTOR)
@@ -873,8 +939,13 @@ class StealthEngine(Engine):
         box = await self._widget_box(page)
         if box is None:
             return False
-        await page.mouse.click(box["x"] + _TURNSTILE_CHECKBOX_X,
-                               box["y"] + box["height"] / 2)
+        try:
+            await page.mouse.click(box["x"] + _TURNSTILE_CHECKBOX_X,
+                                   box["y"] + box["height"] / 2)
+        except Exception as e:
+            # A page that clears while it is being pressed never answers the press.
+            # Whether it cleared is for the next look to say.
+            logging.debug("the checkbox press was not answered: %s", e)
         return True
 
     async def _widget_box(self, page):

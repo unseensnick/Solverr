@@ -32,9 +32,9 @@ The indexer's definition file lost characters it needs. A few definitions contai
 
 ## The log says every IP lookup service failed
 
-The warning looks like this: `could not discover the proxy egress IP via 3 endpoint(s) in 0.0s (last error: ... NameResolutionError ...)`.
+The warning starts like this: `could not resolve a timezone for the direct connection (could not discover the egress IP directly (no proxy set): ...`, followed by one line for each service it tried and why that one failed.
 
-The number counts every service that was tried. All of them failed, and only the last one's error is shown. Every service failing to resolve its name almost instantly means the container cannot resolve any hostname at that moment. Changing lookup services will not help; check the container's DNS, for example when its network runs through a VPN container.
+When every line says `dns_failure` after almost no time, the container cannot resolve any hostname at that moment. Changing lookup services will not help; check the container's DNS, for example when its network runs through a VPN container.
 
 Solverr carries on with the container's `TZ` and `en-US` in the meantime, so solving still works. See [When the lookup fails](language-and-timezone.md#when-the-lookup-fails).
 

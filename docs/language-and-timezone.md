@@ -46,7 +46,7 @@ Accepts both the Linux form and the language-tag form, and turns either into a t
 
 A value that is not a language is ignored, with a warning in the log, instead of being passed on. A malformed value would reach the page's `navigator.languages` and the `Accept-Language` header as it is, which stands out more than setting nothing. `C.UTF-8` is ignored for the same reason, and because it is a container default nobody chose.
 
-Whatever the language is, both engines report it the way a desktop browser does, as two entries: `de-DE` becomes `["de-DE", "de"]`.
+Both engines put your language first and add to it the way a desktop browser does. For `de-DE`, Chrome reports `["de-DE", "de"]`, and the stealth engine reports the list Firefox uses, `["de-DE", "de", "en-US", "en"]`.
 
 ### `BROWSER_TIMEZONE`
 
@@ -64,18 +64,23 @@ Some countries share a timezone definition with a neighbour, which looks wrong b
 
 If the IP address cannot be looked up, Solverr uses the container's `TZ` for the timezone (when it is a zone name; anything else, such as `UTC0`, becomes `UTC` with a warning) and `en-US` for the language, logs a warning, and carries on. The request does not fail. Solverr remembers that fallback for only a minute, so the first request after that looks the IP address up again, and a short network outage does not leave the wrong country in place for long.
 
-A SOCKS proxy needs PySocks installed for the lookup to work; without it you get the same fallback. When you use a SOCKS proxy, set `BROWSER_TIMEZONE` or `BROWSER_GEO`.
-
 If the warning says every service failed in 0.0s with a name-resolution error, the container cannot resolve any hostname at all. Changing lookup services will not help; check the container's DNS. See [Troubleshooting](troubleshooting.md#the-log-says-every-ip-lookup-service-failed).
 
 ## Which services look up the IP address
 
-Solverr asks `api.ipify.org`, then `icanhazip.com`, then `checkip.amazonaws.com`, stopping at the first that answers.
+Without a proxy, Solverr looks up the IPv4 and the IPv6 address separately. For IPv4 it asks `api.ipify.org`, then `ipv4.icanhazip.com`, then `checkip.amazonaws.com`, stopping at the first that answers; for IPv6, `api6.ipify.org`, then `ipv6.icanhazip.com`.
 
-To use your own services, list them in `GEO_IP_LOOKUP_URLS`, separated by commas. They are tried first, and the built-in ones still follow them. Each must:
+Through a proxy it asks Cloudflare at `1.1.1.1`, then `1.0.0.1` (and their IPv6 addresses). These are asked by address, not by name, because the stealth browser needs a proxy that accepts connections to an address.
 
-- be an `https` address. A lookup travels through the proxy of the request that caused it, and a plain `http` one could be read by that proxy.
+To use your own services on a connection without a proxy, list them in `GEO_IP_LOOKUP_URLS`, separated by commas. They are tried first, and the built-in ones still follow them. **They are not used through a proxy.** Each must:
+
+- be an `https` address.
 - answer with nothing but the IP address, as plain text. `https://ifconfig.co/ip` works; its JSON form does not.
 - answer quickly. All the services share one 15-second limit per lookup, so one of yours that hangs uses up time the built-in ones would have had.
 
-Behind a proxy, the stealth engine also looks up the IP address through the proxy every time it starts a browser. That happens even when `BROWSER_GEO` or both halves are set. It uses the same list of services, and a failure there never stops the browser from starting. Neither engine lets a website use WebRTC to go around the proxy.
+The stealth engine also looks up the IP address every time it starts a browser, with or without a proxy. Neither engine lets a website use WebRTC to go around the proxy. That happens even when `BROWSER_GEO` or both halves are set. It uses the same services, and none of them answering does not stop the browser from starting. Two things do stop it, and Solverr then uses Chrome unless `ENGINE_FALLBACK` is off:
+
+- A proxy that refuses connections to an IP address. Solverr cannot look up the address through such a proxy either, so set `BROWSER_GEO` to the proxy's country.
+- No proxy, and only IPv6 services answering. That is a machine without IPv4, or one where every IPv4 service is failing at that moment.
+
+A SOCKS5 proxy that accepts UDP but never delivers it adds about 11 seconds to each start of the stealth browser.
