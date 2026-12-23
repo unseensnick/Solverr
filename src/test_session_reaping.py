@@ -13,11 +13,19 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import sessions
 from session_reaper import SessionReaper
 from sessions import Session, SessionStore
 
 LONG_AGO = datetime.now() - timedelta(hours=2)
 TTL = timedelta(minutes=30)
+
+
+def setUpModule():
+    # Inside the image the real folder exists, and these tests would write to it.
+    chosen = patch.object(sessions.config, "session_marks_folder", lambda: None)
+    chosen.start()
+    unittest.addModuleCleanup(chosen.stop)
 
 
 def storage_with(*sessions: Session) -> SessionStore:

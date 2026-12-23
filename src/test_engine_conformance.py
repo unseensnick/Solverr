@@ -340,6 +340,22 @@ class EngineConformanceTest(unittest.TestCase):
                                   timeout=9.0, waitInSeconds=6)
                 self.assertLess(time.monotonic() - started, 6)
 
+    def test_a_page_load_ends_in_time_for_the_wait_that_was_asked_for(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World()
+                harness.solve(world, timeout=30.0, waitInSeconds=7)
+                self.assertAlmostEqual(world.load_limits[0], 20, delta=1)
+
+    def test_a_challenge_cleared_by_the_last_press_is_solved(self):
+        # Chrome's press takes about nine seconds and can end past the deadline.
+        world = World(title="Just a moment...", challenged_for=10 ** 9)
+        real_sleep = time.sleep
+        with patch.object(chrome_engine, "click_verify",
+                          lambda _driver: (real_sleep(1.2), setattr(world, "challenged_for", 0))):
+            result = HARNESSES[0].solve(world, timeout=10.0, waitInSeconds=5)
+        self.assertEqual(result.message, "Challenge solved!")
+
     def test_the_token_is_the_one_the_page_has_when_it_is_read(self):
         class Renewed(World):
             def wait_over(self):

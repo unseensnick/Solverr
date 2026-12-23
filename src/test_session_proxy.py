@@ -352,6 +352,35 @@ class AfterARestart(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(Exception, "sessions.create"):
                 sessions.proxy_for(name, None)
 
+    def test_a_note_is_kept_when_another_solverr_uses_that_name_without_a_proxy(self):
+        self.store.create("s", None)
+        open(os.path.join(self.makes_folder(), sessions._mark_of("s")), "x").close()
+        self.store.close(self.store.take("s"))
+        self.store.get("s")
+        self.restart()
+        with self.assertRaisesRegex(Exception, "sessions.create"):
+            sessions.proxy_for("s", None)
+
+    def makes_folder(self):
+        os.makedirs(self.folder, exist_ok=True)
+        return self.folder
+
+    def test_a_failed_first_launch_leaves_no_note(self):
+        with self.assertRaises(ZeroDivisionError):
+            SessionStore(build=lambda _proxy: 1 / 0, teardown=None).create("s", PROXY)
+        self.restart()
+        self.assertIsNone(sessions.proxy_for("s", None))
+
+    def test_a_disk_that_fails_during_the_launch_leaves_no_browser_behind(self):
+        def build(_proxy):
+            broken = patch.object(sessions.os, "stat", side_effect=OSError)
+            broken.start()
+            self.addCleanup(broken.stop)
+            return MagicMock()
+
+        store = SessionStore(build=build, teardown=None)
+        self.assertTrue(store.create("s", PROXY)[1])
+
     def test_a_slow_disk_holds_up_no_other_session(self):
         self.store.create("open", None)
         found = []

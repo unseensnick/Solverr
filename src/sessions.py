@@ -206,20 +206,20 @@ def _is_own(proxy: Optional[dict]) -> bool:
 
 
 def _remember_proxy(session_id: str, proxy: Optional[dict]) -> bool:
-    """Tie a proxy to an id, and return whether the id was marked before."""
+    """Tie a proxy to an id, and return whether the id was marked before.
+
+    An id without one keeps a note it has: only `destroy` removes it, because
+    another Solverr that shares the folder may have written it.
+    """
     # Before the mark, which waits for the disk: a request naming the session
     # meanwhile must find this proxy.
     with _PROXY_BY_ID_LOCK:
         previous = _PROXY_BY_ID.pop(session_id, _UNKNOWN_SESSION)
         _PROXY_BY_ID[session_id] = proxy
     try:
-        was_marked = _set_mark(session_id, _is_own(proxy))
+        was_marked = _is_own(proxy) and _set_mark(session_id, True)
     except Exception:
-        with _PROXY_BY_ID_LOCK:
-            if previous is _UNKNOWN_SESSION:
-                _PROXY_BY_ID.pop(session_id, None)
-            else:
-                _PROXY_BY_ID[session_id] = previous
+        _put_back(session_id, previous)
         raise
     with _PROXY_BY_ID_LOCK:
         if len(_PROXY_BY_ID) > _PROXY_MEMORY:
@@ -228,6 +228,14 @@ def _remember_proxy(session_id: str, proxy: Optional[dict]) -> bool:
             for known in idle[:len(_PROXY_BY_ID) - _PROXY_MEMORY]:
                 del _PROXY_BY_ID[known]
     return was_marked
+
+
+def _put_back(session_id: str, previous) -> None:
+    with _PROXY_BY_ID_LOCK:
+        if previous is _UNKNOWN_SESSION:
+            _PROXY_BY_ID.pop(session_id, None)
+        else:
+            _PROXY_BY_ID[session_id] = previous
 
 
 def _recall_proxy(session_id: str):
@@ -289,10 +297,10 @@ def arriving(session_id: str, proxy: Optional[dict]):
                 del _ARRIVING[session_id]
 
 
-def _forget_proxy(session_id: str, marked: bool = False) -> bool:
+def _forget_proxy(session_id: str) -> bool:
     """Drop an id's proxy, and return whether the id was marked before."""
     # The note first: a request in between must still find the proxy.
-    was_marked = _set_mark(session_id, marked)
+    was_marked = _set_mark(session_id, False)
     with _PROXY_BY_ID_LOCK:
         _PROXY_BY_ID.pop(session_id, None)
     return was_marked
@@ -384,17 +392,17 @@ class SessionStore:
             # Outside the lock, because of those seconds.
             payload = self._build(proxy)
         except Exception:
-            if previous is _UNKNOWN_SESSION:
-                _forget_proxy(session_id, was_marked)
-            else:
-                _remember_proxy(session_id, previous)
+            if _is_own(proxy):
+                _set_mark(session_id, was_marked)
+            _put_back(session_id, previous)
             raise
         session = Session(session_id, payload, datetime.now(), proxy=proxy)
         with self._lock:
             self.sessions[session_id] = session
             if claim:
                 self._claim(session)
-        _remember_proxy(session_id, proxy)
+        # Others may have pushed it out during the launch.
+        _put_back(session_id, proxy)
         return session, True
 
     def _claim(self, session: Session) -> None:

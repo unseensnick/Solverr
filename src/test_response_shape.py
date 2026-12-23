@@ -238,6 +238,7 @@ class _FakeTurnstileDriver:
         self.page_source = "<html/>"
         self.clock = clock
         self.switch_to = _FakeSwitchTo(self)
+        self.set_page_load_timeout = lambda _seconds: None
         self.verify_attempts = 0
         self.navigations = 0
         self.lookups = 0

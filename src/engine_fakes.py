@@ -87,6 +87,8 @@ class World:
     navigations: list = field(default_factory=list)
     # (state, timeout_ms) per post-solve settle wait, so a wait that ignores
     # what is left of the share is observable.
+    # The time limit of each page load, in seconds.
+    load_limits: list = field(default_factory=list)
     settle_waits: list = field(default_factory=list)
     # Resource kinds the engine stopped the browser fetching, so disableMedia
     # meaning two different things is observable.
@@ -263,6 +265,9 @@ class _SeleniumDriver:
                 self._world.devtools.send_form("https://example-site.tld/")
         elif not self._world.no_page and not self._world.already_there:
             self._world.navigations.append(1)
+
+    def set_page_load_timeout(self, seconds):
+        self._world.load_limits.append(seconds)
 
     def delete_cookie(self, _name):
         pass
@@ -557,7 +562,8 @@ class _PlaywrightPage:
     def is_closed(self):
         return self.closed
 
-    async def goto(self, url, **_k):
+    async def goto(self, url, timeout=0, **_k):
+        self.world.load_limits.append(timeout / 1000)
         if url == "about:blank" and self.world.crashed:
             raise Exception("Page.goto: Page crashed")
         if url == "about:blank":

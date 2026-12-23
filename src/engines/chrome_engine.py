@@ -84,6 +84,8 @@ _FORM_LOAD_SECONDS = 10.0
 _NO_PAGE_SECONDS = 2.0
 # How long to wait for the last of what a page did before it was left.
 _CATCH_UP_SECONDS = 2.0
+# WebDriver's own limit on a page load, for a request that needs no shorter one.
+_PAGE_LOAD_SECONDS = 300
 
 # What disableMedia blocks: images, stylesheets and fonts, which is what the
 # README promises and what the stealth engine blocks by resource type. Chrome
@@ -255,9 +257,15 @@ class ChromeEngine(Engine):
 
         # The navigate-then-cookies-then-navigate order is shared with the
         # stealth engine (pipeline.py); only the two steps above are Chrome's.
+        # Set on every request, because a session's driver keeps it: a site that
+        # never finishes loading must not use up `waitInSeconds`.
+        driver.set_page_load_timeout(max(1.0, solve_deadline - time.monotonic()) if wait
+                                     else _PAGE_LOAD_SECONDS)
         pipeline.run({pipeline.Step.NAVIGATE: navigate,
                       pipeline.Step.SET_COOKIES: set_cookies},
                      kernel=pipeline.approach, req=req, method=method)
+        if wait:
+            driver.set_page_load_timeout(_PAGE_LOAD_SECONDS)
         _raise_on_error_page(driver)
         require_an_answer(method, driver.current_url)
 
@@ -318,7 +326,6 @@ class ChromeEngine(Engine):
         attempt = 0
         if challenge_found:
             while True:
-                attempt_started = time.monotonic()
                 try:
                     attempt = attempt + 1
                     # wait until the title changes
@@ -342,12 +349,12 @@ class ChromeEngine(Engine):
                     # The site's own page may be up, still matching a selector.
                     note_delivery(pipeline.Verdict.CHALLENGE)
 
-                    click_verify(driver)
-
-                    now = time.monotonic()
-                    if wait and now + (now - attempt_started) > solve_deadline:
+                    if wait and time.monotonic() > solve_deadline:
                         # What is left is for the wait, or for the other engine.
+                        # Before the press: what one does is only seen after it.
                         raise Exception("Challenge still present after solving attempts")
+
+                    click_verify(driver)
 
                     # update the html (cloudflare reloads the page every 5 s)
                     html_element = driver.find_element(By.TAG_NAME, "html")

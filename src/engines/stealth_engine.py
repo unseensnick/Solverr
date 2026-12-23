@@ -703,14 +703,18 @@ class StealthEngine(Engine):
                 raise Exception(f"Navigation failed: {no_connection}")
 
         async def get(target, address, **wait):
-            if await target.goto(address, timeout=0, **wait) is None and "#" in address:
+            # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap,
+            # except that a site that never loads must not use up waitInSeconds.
+            left = budget.solve_deadline(started, timeout, budget.wait_seconds(req)) \
+                - asyncio.get_running_loop().time()
+            wait["timeout"] = max(1000, left * 1000) if budget.wait_seconds(req) else 0
+            if await target.goto(address, **wait) is None and "#" in address:
                 # Already on this address, so the browser only scrolled. Not a
                 # reload: that repeats the POST an earlier request left there.
                 await target.goto("about:blank")
-                await target.goto(address, timeout=0, **wait)
+                await target.goto(address, **wait)
 
         async def navigate(target, wait_until="domcontentloaded"):
-            # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
