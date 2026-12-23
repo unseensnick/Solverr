@@ -14,15 +14,16 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Fixes
 
 - **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.**
+- **A challenged `request.post` in a stealth session can no longer reach the site late, after the other engine has already sent it.**
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
 - **An empty `PROMETHEUS_PORT`, `PORT`, `HOST` or `LOG_LEVEL` now means the default instead of stopping Solverr from starting.**
 - **Prometheus metrics no longer count session commands as website requests, and a taken `PROMETHEUS_PORT` is logged as an error.**
-- **`LOG_HTML`, `HEADLESS`, `DISABLE_MEDIA` and `PROMETHEUS_ENABLED` now accept `true` with spaces around it, like the other settings.**
+- **`LOG_HTML`, `HEADLESS`, `DISABLE_MEDIA` and `PROMETHEUS_ENABLED` now accept `true` with spaces around it, and spaces around `HOST`, `PROXY_URL` and `LOG_FILE` are ignored.**
 - **The passthrough no longer refuses an address with a slash in its query and no path, such as `/example-site.tld?next=/page`.**
 - **Passthrough requests waiting for the same page no longer wait for the slowest client to receive it.**
-- **A `/v1` body that is not a JSON object now gets the usual error answer with `status` and `message`.**
+- **A `/v1` body that is not a JSON object, or is larger than 100 KB, now gets the usual error answer with `status` and a `message` that says so.**
 - **`userAgent`, `returnRawHtml` and `download`, which FlareSolverr removed, no longer fail a request whatever value they hold.**
 - **Stopping the container no longer leaves browser profiles behind in `/tmp`, where they piled up with each restart.**
 - **The container no longer reports itself unhealthy when `HOST` is set to a single address.**
@@ -30,6 +31,8 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A session whose browser crashed gets a new one on its next request, instead of failing every request until it is destroyed.** The cookies of the crashed browser are lost.
 - **Destroying a session while a request is using it now lets that request finish, instead of failing it or sending it out from the server's own address.**
 - **A request waiting for a busy session no longer fails when the request before it times out.**
+- **A request on a session that is destroyed and created again with another proxy now fails, instead of finishing through the new proxy.**
+- **`sessions.destroy` now also closes a session that is still starting, instead of answering that it does not exist.**
 - **Two `sessions.create` calls for the same id at the same moment, one per engine, no longer open two browsers.**
 - **Chrome no longer returns the previous page, or its own start page, as a success when a website answers with a download or with nothing.**
 - **With `waitInSeconds`, the URL and headers now describe the same page as the HTML, and a page that turns into a block or error page during the wait is reported as a failure.**
@@ -37,6 +40,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **In a session, a URL with a `#` is loaded again instead of returning the page an earlier request left there, and `cookies` sent with it are used.**
 - **With `returnOnlyCookies`, Solverr now tries the other engine when the first one is still on a challenge page.**
 - **Chrome no longer reports an embedded frame's headers as the page's own when `RESPONSE_HEADERS` is on.**
+- **On the stealth engine, a page that starts a download by itself is returned as that page, not as the downloaded PDF or with the download's headers.**
 - **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
 - **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password.
 - **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.

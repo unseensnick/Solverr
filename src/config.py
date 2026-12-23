@@ -232,8 +232,9 @@ def env_proxy() -> Optional[dict]:
     actually check.
     """
     url = os.environ.get('PROXY_URL')
+    is_set, url = url is not None, (url or '').strip()
     if not url:
-        if url is not None and not _warned_empty_proxy:
+        if is_set and not _warned_empty_proxy:
             _warn_empty_proxy()
         return None
     username = os.environ.get('PROXY_USERNAME')
@@ -246,6 +247,11 @@ def env_proxy() -> Optional[dict]:
 def session_marks_file() -> Optional[str]:
     """Where to note which sessions had a proxy, or None outside the image, which has the folder."""
     return "/config/proxied-sessions" if os.path.isdir("/config") else None
+
+
+def listen_host() -> str:
+    """The interface both the /v1 server and the passthrough bind to."""
+    return os.environ.get('HOST', '').strip() or '0.0.0.0'
 
 
 def env_int(name: str, default: int) -> int:

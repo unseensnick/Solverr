@@ -152,8 +152,9 @@ EXPOSE 8888
 # localhost, which resolves to ::1 on an IPv6-enabled network while the server
 # listens on IPv4. A HOST of its own is the only address the server answers on.
 HEALTHCHECK --interval=5m --timeout=10s --start-period=90s --retries=3 \
-    CMD case "${HOST:-0.0.0.0}" in 0.0.0.0) h=127.0.0.1;; *:*) h="[$HOST]";; *) h="$HOST";; esac; \
-        curl -fsS "http://$h:${PORT:-8191}/health" || exit 1
+    CMD h=$(echo $HOST); p=$(echo $PORT); \
+        case "${h:-0.0.0.0}" in 0.0.0.0) h=127.0.0.1;; *:*) h="[$h]";; esac; \
+        curl -fsS "http://$h:${p:-8191}/health" || exit 1
 
 # dumb-init avoids zombie chromium processes
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]

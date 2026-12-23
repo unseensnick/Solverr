@@ -115,7 +115,8 @@ class TimedOutSessionBrowser(unittest.TestCase):
         store = SessionStore(build=lambda proxy=None: MagicMock(), teardown=lambda d: None)
         store.create("s", {"url": "http://residential:8080"})
         engine = ChromeEngine(sessions=store)
-        req = V1RequestBase({"url": "https://example-site.tld/", "session": "s"})
+        req = V1RequestBase({"url": "https://example-site.tld/", "session": "s",
+                             "proxy": {"url": "http://residential:8080"}})
 
         def timed_out(*_a, **_k):
             raise chrome_engine.FunctionTimedOut("stopped")
@@ -145,6 +146,8 @@ class WhoOwnsTheBrowser(unittest.TestCase):
     """Borrowing, crashing, timing out and destroying, one rule for both engines."""
 
     def setUp(self):
+        sessions._PROXY_BY_ID.clear()
+        sessions._marks = None
         self.closed, self.dead, self.built = [], set(), []
         self.store = SessionStore(build=self.build, teardown=self.closed.append,
                                   is_alive=lambda payload: payload not in self.dead)
@@ -154,7 +157,8 @@ class WhoOwnsTheBrowser(unittest.TestCase):
         return "browser %d" % len(self.built)
 
     def borrow(self, seconds=2.0):
-        return self.store.borrow("s", None, None, lambda: seconds)
+        # The controller settles the proxy like this before any engine runs.
+        return self.store.borrow("s", None, sessions.proxy_for("s", None), lambda: seconds)
 
     def test_a_crashed_browser_is_replaced_on_the_same_proxy(self):
         self.store.create("s", {"url": "http://residential:8080"})
@@ -208,6 +212,76 @@ class WhoOwnsTheBrowser(unittest.TestCase):
         for thread in threads:
             thread.join(2)
         self.assertEqual((len(self.built), self.closed), (1, []))
+
+    def test_a_waiting_request_never_leaves_through_another_sessions_proxy(self):
+        def replace(session):
+            self.store.destroy("s")
+            self.store.create("s", {"url": "http://another:1"})
+            self.store.discard(session)
+
+        refused = []
+        with patch.object(threading, "excepthook", lambda args: refused.append(str(args.exc_value))):
+            got = self.waiting_while(replace)
+        self.assertEqual((got, len(refused)), ([], 1))
+        self.assertIn("created again with another proxy", refused[0])
+
+    def test_the_other_engine_opens_nothing_for_a_session_replaced_meanwhile(self):
+        # The fallback after a destroy and a create: this pool has no such session.
+        self.store.create("s", {"url": "http://another:1"})
+        other = SessionStore(build=self.build, teardown=self.closed.append)
+        with self.assertRaisesRegex(Exception, "created again with another proxy"):
+            other.borrow("s", None, {"url": "http://residential:8080"}, lambda: 1)
+        self.assertEqual(len(self.built), 1)
+
+    def test_a_session_replaced_just_before_it_is_handed_out_is_refused(self):
+        self.store.create("s", {"url": "http://another:1"})
+        with patch.object(sessions, "proxy_for", lambda _id, proxy: proxy), \
+                self.assertRaisesRegex(Exception, "created again with another proxy"):
+            self.store.borrow("s", None, {"url": "http://residential:8080"}, lambda: 1)
+        self.assertEqual(self.store.sessions["s"].in_use, 0)
+
+    def launching(self, during):
+        """Run `during` while session "s" is being launched on another thread."""
+        started, may_finish = threading.Event(), threading.Event()
+
+        def slow(proxy=None):
+            started.set()
+            may_finish.wait(2)
+            return self.build(proxy)
+
+        self.store._build = slow
+        launch = threading.Thread(target=self.store.create, args=("s",))
+        launch.start()
+        started.wait(2)
+        try:
+            return during(may_finish)
+        finally:
+            may_finish.set()
+            launch.join(2)
+
+    def test_waiting_for_another_launch_counts_against_the_request(self):
+        def ask(_may_finish):
+            with self.assertRaisesRegex(Exception, "Timed out waiting for session 's'"):
+                self.borrow(seconds=0.05)
+
+        self.launching(ask)
+        self.assertEqual(sessions._CREATING, {})
+
+    def test_a_session_destroyed_while_it_launches_is_closed(self):
+        def destroy(may_finish):
+            threading.Timer(0.1, may_finish.set).start()
+            return self.store.destroy("s")
+
+        self.assertTrue(self.launching(destroy))
+        self.assertEqual((self.closed, self.store.exists("s")), (["browser 1"], False))
+
+    def test_a_dead_browser_of_a_session_being_destroyed_closes_once(self):
+        session, _ = self.borrow()
+        taken = self.store.take("s")
+        self.store.discard(session)
+        self.store.give_back(session)
+        self.store.close(taken)
+        self.assertEqual(self.closed, ["browser 1"])
 
     def test_discarding_leaves_a_newer_session_of_that_name_alone(self):
         first, _ = self.borrow()

@@ -377,7 +377,7 @@ class ChromeSessionTimezone(unittest.TestCase):
         sessions._PROXY_BY_ID.clear()
         sessions._marks = None
 
-    def test_the_timezone_follows_the_session_proxy_not_the_request(self):
+    def test_the_timezone_follows_the_session_proxy(self):
         store = store_with(_Builder())
         store.create("s", PROXY)
         engine = ChromeEngine(sessions=store)
@@ -385,7 +385,8 @@ class ChromeSessionTimezone(unittest.TestCase):
 
         with patch("geo.browser_timezone", side_effect=lambda cfg: seen.append(cfg) or "Europe/Berlin"), \
                 patch.object(ChromeEngine, "_evil_logic", return_value="solved"):
-            engine.solve(V1RequestBase({"url": "https://example-site.tld/", "session": "s"}), "GET", 30)
+            engine.solve(V1RequestBase({"url": "https://example-site.tld/", "session": "s",
+                                        "proxy": PROXY}), "GET", 30)
 
         self.assertEqual(seen, [{"server": "http://residential:8080"}])
 

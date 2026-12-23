@@ -276,7 +276,11 @@ class ChromeEngine(Engine):
 
         def note_delivery(seen):
             if method == "POST":
-                delivered = pipeline.run(looks, kernel=pipeline.post_delivered, found=seen)
+                looked_at = None
+                # Again when the page changed meanwhile: the look was at the old one.
+                while looked_at != form.shown:
+                    looked_at = form.shown
+                    delivered = pipeline.run(looks, kernel=pipeline.post_delivered, found=seen)
                 req.post_sent = delivered or form.is_unanswered
 
         note_delivery(found)
@@ -381,8 +385,11 @@ def _load(driver: WebDriver, url: str) -> None:
     if before is None or _document_id(driver) != before:
         return
     if "#" in url and _same_document(driver.current_url, url):
-        # Already on this address, so the browser only scrolled.
-        driver.refresh()
+        # Already on this address, so the browser only scrolled. Not a refresh:
+        # that repeats the POST an earlier request left there.
+        driver.get("about:blank")
+        before = _document_id(driver)
+        driver.get(url)
         if _document_id(driver) != before:
             return
     raise Exception("The site answered without a page, for example with a 204 or a download")
@@ -699,8 +706,10 @@ class _FormPost:
         self._ids = itertools.count(1)
         self._frame = None
         self._method = None
-        # The browser has sent the form and the answer has not started yet.
+        # The browser has sent the form and does not show an answer yet.
         self.is_unanswered = False
+        # How many pages have been shown.
+        self.shown = 0
 
     def __enter__(self):
         address = self._driver.capabilities["goog:chromeOptions"]["debuggerAddress"]
@@ -776,12 +785,14 @@ class _FormPost:
     def _follow(self, event):
         """Keep up with the page's own requests, the form on its way included."""
         name, params = event.get("method"), event.get("params")
-        if name not in ("Network.requestWillBeSent", "Network.responseReceived") \
-                or params.get("type") != "Document" or params.get("frameId") != self._frame:
-            return
-        if name == "Network.responseReceived":
-            self.is_unanswered = False
-        elif not is_form_page(params["request"]["url"]):
+        if name == "Page.frameNavigated":
+            # Not the headers, which arrive while the challenge is still shown.
+            if params["frame"]["id"] == self._frame and not is_form_page(params["frame"]["url"]):
+                self.is_unanswered = False
+                self.shown += 1
+        elif name == "Network.requestWillBeSent" and params.get("type") == "Document" \
+                and params.get("frameId") == self._frame \
+                and not is_form_page(params["request"]["url"]):
             self._method = params["request"]["method"]
             self.is_unanswered = self._method == "POST"
             if self.is_unanswered:

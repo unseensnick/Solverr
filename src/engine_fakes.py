@@ -13,6 +13,7 @@ import asyncio
 import base64
 import fnmatch
 import json
+import threading
 from dataclasses import dataclass, field
 from unittest.mock import patch
 from urllib.parse import unquote, urlparse
@@ -106,6 +107,10 @@ class World:
     turns_into: str = ""
     # The site answers with no page: a 204 or a download.
     no_page: bool = False
+    # Headers of a later navigation that never becomes the page (stealth only).
+    unshown_headers: dict = None
+    # The browser was sent to a blank page (stealth only).
+    left_page: bool = False
     # The browser already shows this address, so a `#` in it loads nothing.
     already_there: bool = False
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
@@ -119,6 +124,7 @@ class World:
     redirected: bool = False
     # A cleared challenge sent the form on, and the site has not answered yet.
     unanswered: bool = False
+    followed: object = None
     # The browser knows the site to be https-only and redirects itself there,
     # where a route on the first address is never asked (stealth only).
     https_only: bool = False
@@ -141,6 +147,8 @@ class World:
 
     def read_title(self) -> str:
         self.looks.append(1)
+        if self.unanswered and self.followed is not None:
+            self.followed.wait(1)  # Chrome's form is followed on its own thread
         return self.title if len(self.looks) <= max(1, self.challenged_for) else "Example"
 
     def has(self, selector: str) -> bool:
@@ -213,12 +221,10 @@ class _SeleniumDriver:
     def title(self):
         return self._world.read_title()
 
-    def get(self, _url):
-        if not self._world.no_page and not self._world.already_there:
-            self._world.navigations.append(1)
-
-    def refresh(self):
-        if not self._world.no_page:
+    def get(self, url):
+        if url == "about:blank":
+            self._world.already_there = False
+        elif not self._world.no_page and not self._world.already_there:
             self._world.navigations.append(1)
 
     def delete_cookie(self, _name):
@@ -336,7 +342,7 @@ class _DevTools:
             self._world.forms.append((self._address, base64.b64decode(params["body"]).decode()))
             self._world.order.append("form")
             self._world.navigations.append(1)
-            self._emit("Page.frameNavigated", frame={"url": self._address})
+            self._emit("Page.frameNavigated", frame={"id": "main", "url": self._address})
             self._emit("Network.requestWillBeSent", type="Document", frameId="main",
                        request={"url": self._world.url, "method": "POST"})
             if self._world.redirected:
@@ -348,7 +354,13 @@ class _DevTools:
             if is_form_page(answer):
                 self._emit("Network.loadingFailed", type="Document")
             else:
-                self._emit("Page.frameNavigated", frame={"url": answer})
+                self._emit("Page.frameNavigated", frame={"id": "main", "url": answer})
+                if self._world.unanswered:
+                    self._world.followed = threading.Event()
+                    self._emit("Network.requestWillBeSent", type="Document", frameId="main",
+                               request={"url": answer, "method": "POST"})
+                    # Its headers are in, but the page is still the old one.
+                    self._emit("Network.responseReceived", type="Document", frameId="main")
 
     def recv(self, timeout=None):
         if not self._events:
@@ -358,6 +370,8 @@ class _DevTools:
     def __iter__(self):
         while self._events:
             yield self._events.pop(0)
+        if self._world.followed is not None:
+            self._world.followed.set()
         raise ConnectionClosedOK(None, None)
 
     def close(self):
@@ -446,6 +460,7 @@ class _PlaywrightPage:
         self.main_frame = object()
         self._response_handlers = []
         self._request_handlers = []
+        self._shown_handlers = []
         self._serve_form = None
 
     @property
@@ -466,11 +481,14 @@ class _PlaywrightPage:
     def locator(self, selector):
         return _PlaywrightLocator(self.world, selector)
 
-    async def reload(self, **_k):
-        self.world.navigations.append(1)
+    def is_closed(self):
+        return self.closed
 
     async def goto(self, url, **_k):
-        if self.world.already_there:
+        if url == "about:blank":
+            self.world.already_there = False
+            self.world.left_page = True
+        if url == "about:blank" or self.world.already_there:
             return None
         self.world.navigations.append(1)
         if is_form_page(url) and self.world.service_worker:
@@ -492,14 +510,23 @@ class _PlaywrightPage:
             raise Exception("Page.goto: NS_ERROR_UNKNOWN_HOST")
         for handler in self._response_handlers:
             handler(_Response(self))
-            if self.world.unanswered:
-                for follow in self._request_handlers:
-                    follow(_Response(self).request)
             # A subresource on the same page: another response, from a frame
             # that is not the main one, so an engine that keeps the last
             # response it saw reports this instead of the page.
             handler(_Response(self, frame=object(), navigation=False,
                               headers={"content-type": "text/html", "cf-ray": "iframe"}))
+        for shown in self._shown_handlers:
+            shown(self.main_frame)
+        if self.world.unanswered:
+            for follow in self._request_handlers:
+                follow(_Request(self))
+            # Its headers are in, but the page is still the old one.
+            for handler in self._response_handlers:
+                handler(_Response(self))
+        if self.world.unshown_headers:
+            # A script on the page starts a download, or asks for a 204.
+            for handler in self._response_handlers:
+                handler(_Response(self, headers=self.world.unshown_headers))
 
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its own page for the target."""
@@ -545,6 +572,8 @@ class _PlaywrightPage:
             self._response_handlers.append(handler)
         elif event == "request":
             self._request_handlers.append(handler)
+        elif event == "framenavigated":
+            self._shown_handlers.append(handler)
 
     def remove_listener(self, _event, handler):
         if handler in self._response_handlers:

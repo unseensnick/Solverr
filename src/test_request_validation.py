@@ -10,9 +10,11 @@ Run: PYTHONPATH=src uv run --no-project python -m unittest test_request_validati
 import io
 import os
 import unittest
+from unittest.mock import patch
 
 from bottle import request
 
+import config
 import flaresolverr
 import flaresolverr_service
 from dtos import V1RequestBase
@@ -283,13 +285,22 @@ class RequestTypesTest(unittest.TestCase):
             {"cmd": "request.get", "userAgent": 5, "returnRawHtml": "no", "download": "false"}))
 
     def test_a_body_that_is_not_an_object_gets_the_usual_error(self):
-        for body in (b'["x"]', b"[]", b"5", b"{broken"):
-            with self.subTest(body=body):
+        not_object = "The request body must be a JSON object."
+        for body, reason in ((b'["x"]', not_object), (b"[]", not_object), (b"5", not_object),
+                             (b"{broken", not_object), (b"[" * 50000, not_object),
+                             (b'{"postData": "' + b"a" * 110000 + b'"}',
+                              "The request body is larger than 100 KB.")):
+            with self.subTest(body=body[:20]):
                 request.bind({"REQUEST_METHOD": "POST", "CONTENT_TYPE": "application/json",
                               "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)})
                 answer = flaresolverr.controller_v1()
                 self.assertEqual((answer["status"], answer["message"]),
-                                 ("error", "Error: The request body must be a JSON object."))
+                                 ("error", "Error: " + reason))
+
+    def test_a_host_with_spaces_around_it_is_the_host(self):
+        for value, host in ((" 127.0.0.1 ", "127.0.0.1"), (" ", "0.0.0.0")):
+            with self.subTest(value=value), patch.dict(os.environ, {"HOST": value}):
+                self.assertEqual(config.listen_host(), host)
 
     def test_the_deprecated_headers_object_is_accepted(self):
         # Prowlarr's form POST sends this shape; the field is never read.

@@ -557,7 +557,7 @@ class EnvProxyTest(unittest.TestCase):
         # It used to fail every request, which was at least loud; now the
         # traffic quietly leaves on the server's own address instead.
         config._warned_empty_proxy = False
-        with _env(PROXY_URL=''), self.assertLogs(level='WARNING') as logs:
+        with _env(PROXY_URL=' '), self.assertLogs(level='WARNING') as logs:
             config.env_proxy()
             config.env_proxy()
         self.assertEqual(len(logs.output), 1)
@@ -593,7 +593,7 @@ class EnvProxyInjectionTest(unittest.TestCase):
         class _Res:
             __error_500__ = False
 
-        def handler(req):
+        def handler(req, _unreadable):
             seen['proxy'] = req.proxy
             return _Res()
 

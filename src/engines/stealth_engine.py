@@ -96,6 +96,9 @@ _CLICK_COOLDOWN_SECONDS = 4
 # began with only the response margin left and never finished.
 _API_SOLVE_SECONDS = 30
 
+# How long leaving a challenged page may take. It is a blank page being opened.
+_LEAVE_SECONDS = 3.0
+
 # How long a browser gets to shut down. Generous because cutting the teardown
 # short is worse than waiting: the step that reaps the browser process runs last.
 _CLOSE_TIMEOUT_SECONDS = 60
@@ -343,8 +346,10 @@ class StealthEngine(Engine):
 
     def _start_context(self, proxy: Optional[dict]) -> "StealthContext":
         ctx = StealthContext(geo.proxy_to_config(proxy))
-        allowed = min(getattr(self._launch_budget, "seconds", None) or config.stealth_start_timeout(),
-                      config.stealth_start_timeout())
+        time_left = getattr(self._launch_budget, "time_left", None)
+        allowed = config.stealth_start_timeout()
+        if time_left is not None:
+            allowed = min(allowed, time_left())
         try:
             self._runtime.run(ctx.start(), timeout=allowed)
         except Exception:
@@ -410,7 +415,7 @@ class StealthEngine(Engine):
         # launch was bounded only by STEALTH_START_TIMEOUT, and a per-request one
         # could take a full share of its own before the solve clock started.
         started = time.monotonic()
-        self._launch_budget.seconds = timeout
+        self._launch_budget.time_left = lambda: budget.remaining_share(started, timeout)
         own_ctx = False
         # The session this request holds, given back in the finally below.
         session = None
@@ -448,7 +453,7 @@ class StealthEngine(Engine):
         except Exception as e:
             raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
         finally:
-            self._launch_budget.seconds = None
+            self._launch_budget.time_left = None
             if session is not None:
                 self._sessions.give_back(session)
             if own_ctx and ctx is not None:
@@ -487,7 +492,11 @@ class StealthEngine(Engine):
         # page.goto() return value is not enough: after a solved challenge the real
         # document arrives in a later navigation.
         main_response = None
-        # The form's request, while the browser has no answer to it yet.
+        # The last one to arrive. A 204 or a download never becomes the page.
+        arrived = None
+        # How many pages have been shown.
+        shown = 0
+        # The form's request, while the browser has not shown an answer to it.
         unanswered = None
         instrumented = []
 
@@ -505,7 +514,7 @@ class StealthEngine(Engine):
                 await target.route("**/*", block_handler)
 
             def remember_main_response(response):
-                nonlocal main_response, unanswered
+                nonlocal arrived
                 try:
                     # is_navigation_request() first: reading .frame raises for a
                     # request issued before its frame exists (a Turnstile iframe
@@ -513,8 +522,7 @@ class StealthEngine(Engine):
                     # later call.
                     if response.request.is_navigation_request() and response.frame is target.main_frame \
                             and not is_form_page(response.url):
-                        main_response = response
-                        unanswered = None
+                        arrived = response
                 except Exception:
                     logging.debug("could not classify a response", exc_info=True)
 
@@ -529,9 +537,19 @@ class StealthEngine(Engine):
                 except Exception:
                     logging.debug("could not classify a request", exc_info=True)
 
-            target.on("response", remember_main_response)
-            target.on("request", follow_form)
-            instrumented.append((target, block_handler, remember_main_response, follow_form))
+            def note_shown(frame):
+                """The answer replaced the page. Its headers alone do not: the
+                challenge is still what a look at the page finds."""
+                nonlocal main_response, shown, unanswered
+                if frame is target.main_frame and not is_form_page(target.url):
+                    main_response, unanswered = arrived, None
+                    shown += 1
+
+            handlers = {"response": remember_main_response, "request": follow_form,
+                        "framenavigated": note_shown}
+            for event, handler in handlers.items():
+                target.on(event, handler)
+            instrumented.append((target, block_handler, handlers))
 
         async def load_form(target, address):
             try:
@@ -609,6 +627,13 @@ class StealthEngine(Engine):
                 target.remove_listener("requestfailed", give_up)
                 target.remove_listener("download", downloaded)
 
+        async def get(target, address, **wait):
+            if await target.goto(address, timeout=0, **wait) is None and "#" in address:
+                # Already on this address, so the browser only scrolled. Not a
+                # reload: that repeats the POST an earlier request left there.
+                await target.goto("about:blank")
+                await target.goto(address, timeout=0, **wait)
+
         async def navigate(target, wait_until="domcontentloaded"):
             # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
@@ -621,10 +646,7 @@ class StealthEngine(Engine):
                     logging.debug("post-submit load wait timed out")
             else:
                 try:
-                    loaded = await target.goto(req.url, wait_until=wait_until, timeout=0)
-                    if loaded is None and "#" in req.url:
-                        # Already on this address, so the browser only scrolled.
-                        await target.reload(wait_until=wait_until, timeout=0)
+                    await get(target, req.url, wait_until=wait_until)
                 except Exception as e:
                     # An earlier POST's data: form still loading in this session
                     # is quoted here, field values included.
@@ -649,19 +671,42 @@ class StealthEngine(Engine):
                 async def redirected(_arg):
                     return was_redirected()
 
-                delivered = await self._past_navigation(lambda: pipeline.run_async(
-                    {**_looks(page), pipeline.Look.REDIRECTED: redirected},
-                    kernel=pipeline.post_delivered, found=seen))
+                looked_at = None
+                # Again when the page changed meanwhile: the look was at the old one.
+                while looked_at != shown:
+                    looked_at = shown
+                    delivered = await self._past_navigation(lambda: pipeline.run_async(
+                        {**_looks(page), pipeline.Look.REDIRECTED: redirected},
+                        kernel=pipeline.post_delivered, found=seen))
                 req.post_sent = delivered or unanswered is not None
 
         def may_load_again():
             """Whether the page can be asked for again without a second order."""
             return method != "POST" or was_redirected() or not req.post_sent
 
+        async def abandon(target):
+            """Leave a page that still holds the form, so it cannot send it later.
+
+            A challenge that clears passes the form on, and by then another
+            engine or tab may have submitted it too.
+            """
+            try:
+                async with asyncio.timeout(_LEAVE_SECONDS):
+                    while not target.is_closed():
+                        try:
+                            await target.goto("about:blank")
+                            break
+                        except Exception:
+                            # The page went somewhere itself; try again from there.
+                            logging.debug("could not leave a challenged page", exc_info=True)
+                            await asyncio.sleep(0.1)
+            except TimeoutError:
+                req.post_sent = True
+
         async def load_again(target, address, **wait):
             """Load `address`, the page being shown, once `may_load_again` allows it."""
             if method == "POST" and was_redirected():
-                await target.goto(address, timeout=0, **wait)
+                await get(target, address, **wait)
             else:
                 await navigate(target, **wait)
 
@@ -718,7 +763,11 @@ class StealthEngine(Engine):
                                         attempt_delay=1)
                 click = (target, solver_cm, await solver_cm.__aenter__())
                 await instrument(target)
-                page = target
+                original, page = page, target
+                if method == "POST":
+                    await abandon(original)
+                    if not may_load_again():
+                        raise Exception("The challenge let the form through on its own")
                 await load_again(target, address, wait_until="domcontentloaded")
             return click[2]
 
@@ -883,9 +932,11 @@ class StealthEngine(Engine):
                 assembly.Read.COOKIES: cookies,
             })
         finally:
-            for target, block_handler, response_handler, request_handler in instrumented:
-                target.remove_listener("response", response_handler)
-                target.remove_listener("request", request_handler)
+            if method == "POST" and not req.post_sent:
+                await abandon(page)
+            for target, block_handler, handlers in instrumented:
+                for event, handler in handlers.items():
+                    target.remove_listener(event, handler)
                 if block_handler is not None:
                     try:
                         await target.unroute("**/*", block_handler)

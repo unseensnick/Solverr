@@ -84,10 +84,14 @@ def controller_v1():
     """
     Controller v1
     """
+    unreadable = "The request body must be a JSON object."
     try:
         data = request.json
-    except HTTPError:  # bottle's own answer to JSON it cannot parse
+    except (HTTPError, RecursionError) as e:
         data = ""
+        if getattr(e, "status_code", None) == 413:
+            # bottle's own limit, which FlareSolverr has as well.
+            unreadable = f"The request body is larger than {request.MEMFILE_MAX // 1024} KB."
     if data is None:
         data = {}
     is_object = isinstance(data, dict)
@@ -102,7 +106,7 @@ def controller_v1():
             logging.info('Using the proxy from the environment')
             data['proxy'] = env_proxy
     req = V1RequestBase(data) if is_object else None
-    res = flaresolverr_service.controller_v1_endpoint(req)
+    res = flaresolverr_service.controller_v1_endpoint(req, unreadable)
     if res.__error_500__:
         response.status = 500
     return utils.object_to_dict(res)
@@ -129,10 +133,10 @@ if __name__ == "__main__":
 
     # validate configuration
     log_level = (os.environ.get('LOG_LEVEL', '').strip() or 'info').upper()
-    log_file = os.environ.get('LOG_FILE', None)
+    log_file = os.environ.get('LOG_FILE', '').strip() or None
     log_html = utils.get_config_log_html()
     headless = utils.get_config_headless()
-    server_host = os.environ.get('HOST', '').strip() or '0.0.0.0'
+    server_host = config.listen_host()
     server_port = config.env_int('PORT', 8191)
 
     # configure logger

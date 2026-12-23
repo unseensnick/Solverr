@@ -78,19 +78,23 @@ _CREATING_LOCK = threading.Lock()
 
 
 @contextmanager
-def creating(session_id: str):
+def creating(session_id: str, wait: Optional[float] = None):
     """Hold the right to create `session_id`, on every engine.
 
     A launch takes seconds. Two creations of one id used to launch a browser
     each, and on different engines both stayed, under the same id. Can be taken
-    again by the thread that holds it.
+    again by the thread that holds it. Raises after `wait` seconds without it.
     """
     with _CREATING_LOCK:
         entry = _CREATING.setdefault(session_id, [threading.RLock(), 0])
         entry[1] += 1
     try:
-        with entry[0]:
+        if not entry[0].acquire(timeout=-1 if wait is None else max(0, wait)):
+            raise Exception("Timed out waiting for session '%s' to start." % session_id)
+        try:
             yield
+        finally:
+            entry[0].release()
     finally:
         with _CREATING_LOCK:
             entry[1] -= 1
@@ -200,11 +204,13 @@ def destroy(session_id: str, stores) -> bool:
     Every store lets go before any browser closes, which takes seconds: a client
     creating the id again meanwhile would otherwise find the old one, or lose
     the proxy it just gave. A browser with a request on it closes after that.
+    One still launching is waited for, or it would outlive the answer.
     """
     if not session_id:
         return False
-    taken = [(store, store.take(session_id)) for store in stores]
-    _forget_proxy(session_id)
+    with creating(session_id, wait=config.stealth_start_timeout()):
+        taken = [(store, store.take(session_id)) for store in stores]
+        _forget_proxy(session_id)
     for store, session in taken:
         if session is not None:
             store.close(session)
@@ -311,7 +317,7 @@ class SessionStore:
         """
         with self._lock:
             session.is_retired = True
-            if session.in_use:
+            if session.in_use or session.is_discarded:
                 return
         self._teardown(session)
 
@@ -339,9 +345,20 @@ class SessionStore:
         Undone with ``give_back``. A browser that crashed, or that a request
         before this one had to close while this one waited for it, is replaced on
         the same proxy instead of failing every request that names the session.
+
+        `proxy` is the one the session had when the request arrived. Deleted and
+        created again since, the id can name a session with another exit, which
+        this request must not leave through.
         """
         while True:
-            session, fresh = self.get(session_id, ttl, proxy)
+            session = None
+            if proxy_for(session_id, proxy) == proxy:
+                session, fresh = self.get(session_id, ttl, proxy, wait=time_left())
+            if session is None or session.proxy != proxy:
+                if session is not None:
+                    self.end_use(session)
+                raise Exception("Session '%s' was deleted and created again with another proxy "
+                                "while this request was using it." % session_id)
             # Waiting counts against the request's share, like the launch does.
             if not session.lock.acquire(timeout=time_left()):
                 self.end_use(session)
@@ -350,7 +367,6 @@ class SessionStore:
                 return session, fresh
             logging.info("The browser of a session is gone; starting another (session_id=%s)",
                          session_id)
-            proxy = session.proxy
             self.discard(session)
             self.give_back(session)
 
@@ -359,7 +375,7 @@ class SessionStore:
         self.end_use(session)
 
     def get(self, session_id: str, ttl: Optional[timedelta] = None,
-            proxy: Optional[dict] = None) -> Tuple[Session, bool]:
+            proxy: Optional[dict] = None, wait: Optional[float] = None) -> Tuple[Session, bool]:
         """Return the session **marked in use**, creating it if it isn't there.
 
         The caller owns the mark and must pass the session to ``end_use`` when it
@@ -372,7 +388,14 @@ class SessionStore:
         silent: the browser still solves, just from the server's own address. A
         session that already exists keeps the proxy it was created with, which is
         what the rebuild below uses.
+
+        `wait` bounds how long another launch of this id is waited for.
         """
+        with creating(session_id, wait):
+            return self._get(session_id, ttl, proxy)
+
+    def _get(self, session_id: str, ttl: Optional[timedelta],
+             proxy: Optional[dict]) -> Tuple[Session, bool]:
         proxy = proxy_for(session_id, proxy)
 
         # claim=True: the session comes back already marked, taken under the same

@@ -121,6 +121,19 @@ class EngineConformanceTest(unittest.TestCase):
                 harness.solve(world)
                 self.assertEqual(len(world.navigations), 1)
 
+    def test_a_download_a_page_starts_does_not_lend_it_its_headers(self):
+        world = World(unshown_headers={"content-type": "application/pdf"})
+        with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
+            result = HARNESSES[1].solve(world)
+        self.assertEqual((result.content_type, result.headers), (None, world.response_headers))
+
+    def test_a_challenge_is_left_before_another_engine_sends_the_form(self):
+        # Cleared later, it would pass its own copy on. Chrome closes the browser.
+        world = World(title="Just a moment...", challenged_for=10 ** 6)
+        with self.assertRaises(Exception):
+            HARNESSES[1].solve(world, timeout=5, method="POST", postData="a=1")
+        self.assertEqual((world.left_page, HARNESSES[1].request.post_sent), (True, False))
+
     def test_an_ordinary_solve_reports_200(self):
         for name, result, _ in self.each():
             with self.subTest(engine=name):

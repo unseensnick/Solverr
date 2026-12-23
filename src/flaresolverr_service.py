@@ -88,11 +88,11 @@ def health_endpoint() -> HealthResponse:
     return res
 
 
-def controller_v1_endpoint(req: Optional[V1RequestBase]) -> V1ResponseBase:
-    """Answer one request; None is a body that was not a JSON object."""
+def controller_v1_endpoint(req: Optional[V1RequestBase], unreadable: str = "") -> V1ResponseBase:
+    """Answer one request; None is a body that could not be read, for the reason given."""
     start_ts = int(time.time() * 1000)
     if req is None:
-        return _answer(_failure("The request body must be a JSON object."), start_ts)
+        return _answer(_failure(unreadable), start_ts)
     logged = redact.request(utils.object_to_dict(req), V1RequestBase.__annotations__)
     logging.info(f"Incoming request => POST /v1 body: {logged}")
     res: V1ResponseBase

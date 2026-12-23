@@ -388,7 +388,7 @@ def start():
     _CACHE_REQUIRES = config.passthrough_cache_requires()
     _TIMEOUT_MS = _effective_timeout_ms(config.passthrough_timeout_ms())
     port = config.passthrough_port()
-    host_bind = _listen_host()
+    host_bind = config.listen_host()
 
     logging.info("Passthrough proxy enabled on %s:%d", host_bind, port)
     if hosts:
@@ -407,17 +407,6 @@ def start():
 
     server = ThreadingHTTPServer((host_bind, port), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True, name="passthrough").start()
-
-
-def _listen_host() -> str:
-    """The interface to bind, read the way the /v1 server reads it.
-
-    Read here rather than through config.py because this has to be the same
-    setting flaresolverr.py reads, not a second one beside it: a deployer who
-    sets HOST to restrict the /v1 port expects it to cover this port too, and it
-    used to bind 0.0.0.0 regardless.
-    """
-    return os.environ.get('HOST', '0.0.0.0')
 
 
 def _effective_timeout_ms(configured: int) -> int:
