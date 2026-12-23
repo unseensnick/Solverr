@@ -1,0 +1,13 @@
+{
+  "name": "Codex apply_patch removing a credential is allowed",
+  "stdin": {
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Update File: src/config.py\n@@\n-password = \"correct-horse\"\n*** End Patch\n"
+    }
+  },
+  "expect_exit": 0,
+  "expect_stdout_not_contains": [
+    "ask"
+  ]
+}

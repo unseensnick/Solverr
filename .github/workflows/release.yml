@@ -47,7 +47,7 @@ jobs:
           fi
 
       - name: Install parse-changelog
-        uses: taiki-e/install-action@82853118809adb42e887a62bfb2e5c838fc3683c # parse-changelog
+        uses: taiki-e/install-action@7933896b7785c717489b030d1a101922747310f1 # parse-changelog
 
       - name: Prepare release body
         env:
@@ -79,7 +79,7 @@ jobs:
           } > release_body.md
 
       - name: Create release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ steps.vars.outputs.tag }}
           name: Solverr ${{ steps.vars.outputs.tag }}

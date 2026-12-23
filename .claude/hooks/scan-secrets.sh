@@ -9,16 +9,10 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty')
+. "$(dirname "${BASH_SOURCE[0]}")/edit-input.sh"
 
-# Extract the content being written
-if [ "$TOOL_NAME" = "Write" ]; then
-  CONTENT=$(echo "$INPUT" | jq -r '.tool_input.content // empty')
-elif [ "$TOOL_NAME" = "Edit" ]; then
-  CONTENT=$(echo "$INPUT" | jq -r '.tool_input.new_string // empty')
-else
-  exit 0
-fi
+# The content being written: a Write or Edit's new text, or the lines a Codex apply_patch adds.
+CONTENT=$(edit_content "$INPUT")
 
 if [ -z "$CONTENT" ]; then
   exit 0

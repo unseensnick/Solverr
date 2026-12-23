@@ -37,7 +37,9 @@ RUN dpkg -i /libgl1-mesa-dri.deb \
     && rm -f /usr/lib/x86_64-linux-gnu/mfx/* \
     # Create flaresolverr user
     && useradd --home-dir /app --shell /bin/sh flaresolverr \
-    && mv /usr/bin/chromedriver chromedriver \
+    # Debian may ship it as a link, and then the file itself has to move:
+    # undetected_chromedriver patches it, so the runtime user must own it.
+    && mv "$(readlink -f /usr/bin/chromedriver)" chromedriver \
     && chown -R flaresolverr:flaresolverr . \
     # Create config dir
     && mkdir /config \
