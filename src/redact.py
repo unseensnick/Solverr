@@ -6,34 +6,59 @@ which cookies, headers and form fields there were) while replacing the values th
 credentials: a proxy password, cookie values, Cookie and Set-Cookie headers, form field values,
 and the Turnstile token.
 """
+import logging
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
 REDACTED = "<redacted>"
 
 _URL_IN_TEXT = re.compile(r"(https?://)(?:[^/\s?#@]*@)?([^/\s?#]+)\S*")
+_LOGIN_IN_TEXT = re.compile(r"(https?://)[^/\s?#@]*@")
 _PATH_IN_TEXT = re.compile(r"(with url: )\S+")
 
 _SECRET_KEYS = {"password", "turnstile_token"}
-_SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}
+_SECRET_HEADER = re.compile("auth|cookie|jwt|key|password|secret|session|token", re.IGNORECASE)
+# What a cookie says about itself, besides its value.
+_COOKIE_ATTRIBUTES = {"name", "domain", "path", "url", "expires", "expiry", "secure", "httpOnly",
+                      "sameSite", "size", "session"}
+_FIELD_NAME = re.compile(r"[\w.\-\[\]%+$:]*")
+
+
+def silence_libraries():
+    """Stop the libraries that log credentials whatever the log level is.
+
+    httpx writes the whole URL at INFO, where a paid CAPTCHA service takes its
+    key, and websockets writes every DevTools message at DEBUG, a POST's form
+    included.
+    """
+    for name in ("httpx", "httpcore", "websockets"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def url(value):
-    """`value` with the password in its userinfo replaced; anything else comes back unchanged."""
+    """`value` with the login in it replaced, down to the username when that has a password."""
     if not isinstance(value, str):
-        return value
+        return REDACTED if value else value
     try:
         parts = urlsplit(value)
-        has_password = parts.password is not None
+        # A password with a "/" in it leaves the part before that as the port,
+        # and reading a port that is not a number raises.
+        _ = parts.port
     except ValueError:
         # A URL that will not parse may still carry a password, so it is the one
         # case where the whole value has to go rather than come back as it was.
         return REDACTED
-    if not has_password:
+    if "@" not in parts.netloc:
         return value
     userinfo, _, hostport = parts.netloc.rpartition("@")
-    user = userinfo.split(":", 1)[0]
-    return urlunsplit(parts._replace(netloc="%s:%s@%s" % (user, REDACTED, hostport)))
+    # Alone, a username is the credential: a token, or a proxy provider's key.
+    login = "%s:%s" % (userinfo.split(":", 1)[0], REDACTED) if parts.password else REDACTED
+    return urlunsplit(parts._replace(netloc="%s@%s" % (login, hostport)))
+
+
+def browser_error(error):
+    """A Playwright exception's message, without its call log or the login of a URL it quotes."""
+    return _LOGIN_IN_TEXT.sub(r"\1", str(error).split("\nCall log:", 1)[0])
 
 
 def proxy_url(value):
@@ -50,10 +75,14 @@ def proxy_url(value):
     replaced = url(value)
     if replaced != value:
         return replaced
-    head = value.split("@", 1)[0]
-    if "@" in value and ":" in head:
+    try:
+        parts = urlsplit(value if "://" in value else "//" + value)
+        # Reading the port raises for "host:port:user:password".
+        _ = parts.port
+    except ValueError:
         return REDACTED
-    return value
+    extra = "@" in value or parts.path.strip("/") or parts.query or parts.fragment
+    return REDACTED if extra else value
 
 
 def _proxy(value):
@@ -69,12 +98,12 @@ def _proxy(value):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            if key in _SECRET_KEYS and item:
-                out[key] = REDACTED
-            elif key == "url":
-                out[key] = proxy_url(item) if isinstance(item, str) else REDACTED
+            if key == "url" and isinstance(item, str):
+                out[key] = proxy_url(item)
+            elif key == "username" and isinstance(item, str) and value.get("password"):
+                out[key] = item
             else:
-                out[key] = body(item)
+                out[key] = REDACTED if item else item
         return out
     if value in (None, "", [], {}):
         return value
@@ -132,19 +161,30 @@ def _password_in(value):
 
 
 def form(value):
-    """A urlencoded body with every field name kept and every value replaced."""
+    """A urlencoded body with every field name kept and every value replaced; anything else goes whole."""
     if not isinstance(value, str) or not value:
         return value
-    return "&".join(pair.split("=", 1)[0] + "=" + REDACTED if "=" in pair else pair
-                    for pair in value.split("&"))
+    names = [pair.partition("=") for pair in value.split("&")]
+    if not all(separator and _FIELD_NAME.fullmatch(name) for name, separator, _value in names):
+        # Not a form, JSON say, so a value can sit anywhere in it.
+        return REDACTED
+    if len(names) == 1 and not names[0][2].strip("="):
+        # Padded base64 reads as a field with no value.
+        return REDACTED
+    return "&".join(name + "=" + REDACTED for name, _separator, _value in names)
+
+
+def _describes_cookie(key, value):
+    # "session" is a flag here, and also what many sites call their login cookie.
+    return key in _COOKIE_ATTRIBUTES and not isinstance(value, (dict, list)) and (
+        key != "session" or isinstance(value, bool))
 
 
 def _cookies(value):
     """Cookie values gone, whatever shape the client sent them in."""
     if isinstance(value, list):
-        return [dict(c, value=REDACTED) if isinstance(c, dict) and "value" in c
-                else c if isinstance(c, dict) else REDACTED
-                for c in value]
+        return [{k: v if _describes_cookie(k, v) else REDACTED for k, v in c.items()}
+                if isinstance(c, dict) else REDACTED for c in value]
     if isinstance(value, dict):
         return {k: REDACTED for k in value}
     if isinstance(value, str):
@@ -160,7 +200,7 @@ def _headers(value):
     anywhere inside one.
     """
     if isinstance(value, dict):
-        return {k: REDACTED if str(k).lower() in _SECRET_HEADERS else v
+        return {k: REDACTED if _SECRET_HEADER.search(str(k)) else v
                 for k, v in value.items()}
     if value in (None, "", [], {}):
         return value
@@ -207,3 +247,9 @@ def body(obj):
         else:
             out[key] = body(value)
     return out
+
+
+def request(obj, known):
+    """`body` for a request: a parameter not in `known` shows its name only, since a
+    misspelled one (`cookie`, `proxyUrl`) carries what the real one would."""
+    return body({key: value if key in known else REDACTED for key, value in obj.items()})

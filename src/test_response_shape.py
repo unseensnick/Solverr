@@ -12,6 +12,7 @@ tabs_till_verify path, which is a capability rather than a shared rule.
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_response_shape
 """
 import base64
+import time
 import unittest
 from unittest.mock import patch
 
@@ -99,8 +100,16 @@ class CookieShapeTest(unittest.TestCase):
         self.assertNotIn('expiry', _to_client_cookies([session_cookie])[0])
 
     def test_client_cookie_expiry_is_translated_for_playwright(self):
-        self.assertEqual(_to_playwright_cookies([SELENIUM_COOKIE], PAGE_URL)[0]['expires'],
-                         1893456000.0)
+        tomorrow = int(time.time()) + 86400
+        cookie = dict(SELENIUM_COOKIE, expiry=tomorrow)
+        self.assertEqual(_to_playwright_cookies([cookie], PAGE_URL)[0]['expires'], tomorrow)
+
+    def test_an_expiry_too_far_ahead_for_firefox_is_shortened(self):
+        for key in ("expiry", "expires"):
+            with self.subTest(key=key):
+                cookie = {"name": "a", "value": "1", key: time.time() + 3 * 365 * 86400}
+                expires = _to_playwright_cookies([cookie], PAGE_URL)[0]["expires"]
+                self.assertAlmostEqual(expires, time.time() + 400 * 86400, delta=60)
 
     def test_client_cookie_drops_keys_playwright_rejects(self):
         self.assertNotIn('expiry', _to_playwright_cookies([SELENIUM_COOKIE], PAGE_URL)[0])

@@ -7,6 +7,7 @@ drives `controller_v1_endpoint` with the solve stubbed out and reads what reache
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_log_redaction
 """
+import logging
 import unittest
 from unittest.mock import patch
 
@@ -83,6 +84,49 @@ class MalformedRequestLogTest(unittest.TestCase):
     def test_an_authorization_header_is_kept_out(self):
         self.assertNotIn(SECRET, self.logged(headers={"Authorization": "Bearer %s" % SECRET}))
 
+    def test_a_proxy_written_with_colons_is_kept_out(self):
+        for url in ("p.tld:8080:user:" + SECRET, "http://p.tld:8080:user:" + SECRET):
+            with self.subTest(url=url):
+                self.assertNotIn(SECRET, self.logged(proxy={"url": url}))
+
+    def test_a_proxy_password_under_another_name_is_kept_out(self):
+        self.assertNotIn(SECRET, self.logged(proxy={"url": "http://p:1", "pass": SECRET}))
+
+    def test_post_data_that_is_not_a_form_is_kept_out(self):
+        for body in ('{"password": "%s"}', '{"a": "%s=="}', '{"a": "x&%s=1"}', "%s", "%s=="):
+            with self.subTest(body=body):
+                self.assertNotIn(SECRET, self.logged(postData=body % SECRET))
+
+    def test_a_cookie_keyed_by_its_name_is_kept_out(self):
+        for cookie in ({"cf_clearance": SECRET}, {"session": SECRET},
+                       {"name": "a", "domain": {"value": SECRET}}):
+            with self.subTest(cookie=cookie):
+                self.assertNotIn(SECRET, self.logged(cookies=[cookie]))
+
+    def test_an_unknown_parameter_shows_its_name_only(self):
+        for name in ("proxyUrl", "cookie", "postdata", "apiKey"):
+            with self.subTest(name=name):
+                logged = self.logged(**{name: "x=" + SECRET})
+                self.assertNotIn(SECRET, logged)
+                self.assertIn(name, logged)
+
+    def test_a_login_in_the_url_is_kept_out_however_it_is_spelled(self):
+        for url in ("https://u:a/%s@h.tld/", "https://%s@h.tld/", "https://%s:@h.tld/",
+                    ["https://u:%s@h.tld/"]):
+            value = [url[0] % SECRET] if isinstance(url, list) else url % SECRET
+            with self.subTest(url=url):
+                self.assertNotIn(SECRET, self.logged(url=value))
+
+    def test_a_proxy_key_sent_as_the_username_alone_is_kept_out(self):
+        for proxy in ({"url": "http://%s:@p:1" % SECRET}, {"url": "http://p:1", "username": SECRET}):
+            with self.subTest(proxy=proxy):
+                self.assertNotIn(SECRET, self.logged(proxy=proxy))
+
+    def test_an_api_key_header_is_kept_out(self):
+        for name in ("X-Api-Key", "X-Auth-Token", "Cookie", "Cf-Access-Jwt-Assertion"):
+            with self.subTest(name=name):
+                self.assertNotIn(SECRET, self.logged(headers={name: SECRET}))
+
     def test_an_unparseable_proxy_url_is_kept_out(self):
         # A URL urlsplit refuses outright, here an unclosed IPv6 host.
         self.assertNotIn(SECRET, self.logged(proxy={"url": "http://u:%s@[::1" % SECRET}))
@@ -107,6 +151,19 @@ class ResponseLogTest(unittest.TestCase):
 
     def test_the_cookie_names_are_still_logged(self):
         self.assertIn("cf_clearance", self.logged(cookies=[{"name": "cf_clearance", "value": SECRET}]))
+
+
+class LibraryLogTest(unittest.TestCase):
+
+    def test_libraries_that_quote_credentials_stay_quiet_at_any_level(self):
+        root = logging.getLogger()
+        before = root.level
+        self.addCleanup(root.setLevel, before)
+        root.setLevel(logging.DEBUG)
+        redact.silence_libraries()
+        for name in ("httpx", "httpcore.http11", "websockets.client"):
+            with self.subTest(name=name):
+                self.assertFalse(logging.getLogger(name).isEnabledFor(logging.INFO))
 
 
 class ProxyUrlTest(unittest.TestCase):

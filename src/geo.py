@@ -22,12 +22,13 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import threading
 import time
 import zoneinfo
 from collections import OrderedDict
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import config
 import redact
@@ -84,6 +85,10 @@ _known_zones_cache = None
 _linked_zones_cache = None
 
 
+_PROXY_SCHEMES = {"http": "http", "https": "https", "socks4": "socks4", "socks5": "socks5",
+                  "socks": "socks5"}
+
+
 def proxy_to_config(proxy: Optional[dict]) -> Optional[dict]:
     """A FlareSolverr proxy dict ({url, username, password}) as the Playwright,
     Camoufox and invisible_core shape ({server, username, password}).
@@ -95,8 +100,10 @@ def proxy_to_config(proxy: Optional[dict]) -> Optional[dict]:
     success. Failing closed is the only safe direction here: the caller asked
     for a proxy, and reliability and egress identity both depend on getting one.
 
-    Every path that reaches a browser funnels through here, including
-    get_webdriver, which calls this before it reads the dict itself.
+    Every path that reaches a browser funnels through here, get_webdriver
+    included. So the login is taken out of the URL here too: Chrome cannot use
+    one there, and a server without one is safe to log. The refusal never quotes
+    the value, because the usual mistake is "host:port:user:password".
     """
     if proxy is None:
         return None
@@ -106,11 +113,24 @@ def proxy_to_config(proxy: Optional[dict]) -> Optional[dict]:
         return None
     if not isinstance(proxy.get('url'), str) or not proxy['url'].strip():
         raise Exception("Request parameter 'proxy' must have a 'url' field naming the proxy server.")
-    cfg = {"server": proxy['url']}
-    if proxy.get('username'):
-        cfg['username'] = proxy['username']
-    if proxy.get('password'):
-        cfg['password'] = proxy['password']
+    address = proxy['url'].strip()
+    try:
+        parts = urlsplit(address if "://" in address else "http://" + address)
+        usable = (parts.scheme in _PROXY_SCHEMES and parts.hostname and parts.port != 0
+                  and not (parts.path.strip("/") or parts.query or parts.fragment)
+                  and not re.search(r"[\s,;=]", parts.hostname))
+    except ValueError:
+        usable = False
+    if not usable:
+        raise Exception("The proxy URL must look like http://host:port, with http, https, socks4 or "
+                        "socks5, and any username and password in their own fields.")
+    cfg = {"server": "%s://%s" % (_PROXY_SCHEMES[parts.scheme], parts.netloc.rpartition("@")[2])}
+    username = proxy.get('username') or unquote(parts.username or "")
+    password = proxy.get('password') or unquote(parts.password or "")
+    if username:
+        cfg['username'] = username
+    if password:
+        cfg['password'] = password
     return cfg
 
 

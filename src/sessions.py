@@ -82,9 +82,35 @@ def _recall_proxy(session_id: str):
         return _PROXY_BY_ID[session_id]
 
 
+def proxy_for(session_id: str, proxy: Optional[dict]) -> Optional[dict]:
+    """The proxy a request naming this session goes out through.
+
+    The session's own wins over whatever the request carries: /v1 ignores a
+    request proxy when a session is named, so a request that rebuilds a reaped or
+    expired session must not redirect its exit.
+    """
+    remembered = _recall_proxy(session_id)
+    return proxy if remembered is _UNKNOWN_SESSION else remembered
+
+
 def _forget_proxy(session_id: str) -> None:
     with _PROXY_BY_ID_LOCK:
         _PROXY_BY_ID.pop(session_id, None)
+
+
+def destroy(session_id: str, stores) -> bool:
+    """End a session in every store, and forget its proxy. False when none had it.
+
+    Every store lets go before any browser closes, which takes seconds: a client
+    creating the id again meanwhile would otherwise find the old one, or lose
+    the proxy it just gave.
+    """
+    taken = [(store, store.take(session_id)) for store in stores]
+    _forget_proxy(session_id)
+    for store, session in taken:
+        if session is not None:
+            store.close(session)
+    return any(session is not None for _store, session in taken)
 
 
 class SessionStore:
@@ -133,8 +159,25 @@ class SessionStore:
                     self._claim(existing)
                 return existing, False
 
-        # Build outside the lock (launching a browser takes seconds).
-        session = Session(session_id, self._build(proxy), datetime.now(), proxy=proxy)
+        # Remembered before the launch, which takes seconds: a request naming the
+        # session meanwhile starts it too, and must start it on this proxy.
+        previous = _recall_proxy(session_id)
+        _remember_proxy(session_id, proxy)
+        try:
+            # Outside the lock, because of those seconds.
+            payload = self._build(proxy)
+        except Exception:
+            with self._lock:
+                winner = self.sessions.get(session_id)
+            if winner is not None:
+                # Another thread launched the same id meanwhile.
+                _remember_proxy(session_id, winner.proxy)
+            elif previous is _UNKNOWN_SESSION:
+                _forget_proxy(session_id)
+            else:
+                _remember_proxy(session_id, previous)
+            raise
+        session = Session(session_id, payload, datetime.now(), proxy=proxy)
 
         with self._lock:
             race = self.sessions.get(session_id)
@@ -146,6 +189,7 @@ class SessionStore:
             # Another thread created the session while we were launching ours;
             # discard the extra browser and use theirs. Their proxy is the one
             # the session has, so ours must not be the one remembered either.
+            _remember_proxy(session_id, race.proxy)
             self._teardown(session)
             return race, False
 
@@ -162,13 +206,17 @@ class SessionStore:
             return session_id in self.sessions
 
     def destroy(self, session_id: str) -> bool:
-        """destroy closes the driver instance and removes session from the storage.
-        The function is noop if session_id doesn't exist.
-        The function returns True if session was found and destroyed,
-        and False if session_id wasn't found.
-        """
-        _forget_proxy(session_id)
-        return self.discard(session_id)
+        """End a session kept in this store alone. False when it is not there."""
+        return destroy(session_id, [self])
+
+    def take(self, session_id: str) -> Optional[Session]:
+        """Remove a session without closing its browser, which is the caller's to ``close``."""
+        with self._lock:
+            return self.sessions.pop(session_id, None)
+
+    def close(self, session: Session) -> None:
+        """Close the browser of a session already removed. Never raises."""
+        self._teardown(session)
 
     def discard(self, session_id: str) -> bool:
         """Close a session's browser but keep the id's proxy.
@@ -178,11 +226,10 @@ class SessionStore:
         the next request for this id rebuilds it, and rebuilds it on the same
         exit, which is what ``destroy`` deliberately forgets.
         """
-        with self._lock:
-            session = self.sessions.pop(session_id, None)
+        session = self.take(session_id)
         if session is None:
             return False
-        self._teardown(session)
+        self.close(session)
         return True
 
     def get(self, session_id: str, ttl: Optional[timedelta] = None,
@@ -200,12 +247,7 @@ class SessionStore:
         session that already exists keeps the proxy it was created with, which is
         what the rebuild below uses.
         """
-        # The session's own proxy wins over whatever this request carries: /v1
-        # ignores a request proxy when a session is named, so a request that
-        # rebuilds a reaped or expired session must not redirect its exit.
-        remembered = _recall_proxy(session_id)
-        if remembered is not _UNKNOWN_SESSION:
-            proxy = remembered
+        proxy = proxy_for(session_id, proxy)
 
         # claim=True: the session comes back already marked, taken under the same
         # lock that found or stored it. Marking here instead left it findable and

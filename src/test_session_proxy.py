@@ -13,9 +13,11 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import flaresolverr_service
 import sessions
 from dtos import V1RequestBase
 from engines.chrome_engine import ChromeEngine
+from engines.stealth_engine import StealthEngine
 from sessions import SessionStore
 
 PROXY = {"url": "http://residential:8080"}
@@ -161,6 +163,110 @@ class SessionProxy(unittest.TestCase):
         store.create("s", {"url": "http://other:1"})
 
         self.assertEqual(builder.proxies[-1], {"url": "http://other:1"})
+
+
+class DestroyedMidRequest(unittest.TestCase):
+
+    def setUp(self):
+        sessions._PROXY_BY_ID.clear()
+
+    def test_the_request_carries_on_with_the_proxy_of_the_session_it_got(self):
+        # The id can be destroyed, and its proxy forgotten, right after.
+        for engine in (ChromeEngine(sessions=None), StealthEngine.__new__(StealthEngine)):
+            with self.subTest(engine=engine.name):
+                session = MagicMock(proxy=PROXY)
+                session.lock.acquire.return_value = False
+                engine._sessions = engine._launch_budget = MagicMock()
+                engine._sessions.get.return_value = (session, False)
+                req = V1RequestBase({"url": "https://example-site.tld/", "session": "s"})
+                with self.assertRaises(Exception):
+                    engine.solve(req, "GET", 1)
+                self.assertEqual(req.proxy, PROXY)
+
+    def test_a_session_made_again_while_the_old_browser_closes_keeps_its_proxy(self):
+        def close(_payload):
+            chrome.create("s", PROXY)
+
+        chrome = SessionStore(build=_Builder(), teardown=close)
+        stealth = store_with(_Builder())
+        chrome.create("s", PROXY)
+        sessions.destroy("s", [chrome, stealth])
+
+        self.assertEqual(sessions.proxy_for("s", None), PROXY)
+
+    def test_every_pool_lets_go_before_any_browser_closes(self):
+        seen = []
+        stealth = store_with(_Builder())
+        chrome = SessionStore(build=_Builder(), teardown=lambda _p: seen.append(stealth.exists("s")))
+        chrome.create("s", PROXY)
+        stealth.create("s", PROXY)
+
+        self.assertTrue(sessions.destroy("s", [chrome, stealth]))
+        self.assertEqual(seen, [False])
+
+    def test_a_session_still_launching_already_has_its_proxy(self):
+        seen = []
+        store = SessionStore(build=lambda _proxy: seen.append(sessions.proxy_for("s", None)),
+                             teardown=lambda _p: None)
+        store.create("s", PROXY)
+        self.assertEqual(seen, [PROXY])
+
+    def test_a_failed_launch_leaves_the_remembered_proxy_as_it_was(self):
+        def fail(_proxy):
+            raise RuntimeError("no browser")
+
+        for before in (None, PROXY):
+            with self.subTest(before=before):
+                sessions._PROXY_BY_ID.clear()
+                if before:
+                    sessions._remember_proxy("s", before)
+                with self.assertRaises(RuntimeError):
+                    SessionStore(build=fail, teardown=None).create("s", {"url": "http://other:1"})
+                self.assertEqual(sessions.proxy_for("s", None), before)
+
+    def test_a_launch_that_loses_or_fails_keeps_the_winner_proxy(self):
+        other = {"url": "http://other:1"}
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                sessions._PROXY_BY_ID.clear()
+
+                def build(proxy):
+                    if proxy == other:
+                        store.create("s", PROXY)
+                        # The two launches overlap, so either can write last.
+                        sessions._remember_proxy("s", other)
+                        if fails:
+                            raise RuntimeError("no browser")
+                    return MagicMock()
+
+                store = SessionStore(build=build, teardown=lambda _p: None)
+                try:
+                    store.create("s", other)
+                except RuntimeError:
+                    pass
+                self.assertEqual(sessions.proxy_for("s", None), PROXY)
+
+    def test_the_fallback_still_goes_out_through_the_session_proxy(self):
+        store = store_with(_Builder())
+        store.create("s", PROXY)
+        used = []
+
+        class Engine:
+            name = "chrome"
+            presses_checkbox_unaided = True
+
+            def solve(self, req, _method, _timeout):
+                used.append(sessions.proxy_for(req.session, req.proxy))
+                store.destroy("s")
+                raise Exception("invalid session id")
+
+        req = V1RequestBase({"cmd": "request.get", "url": "https://example-site.tld/",
+                             "session": "s", "maxTimeout": 60000})
+        with patch.object(flaresolverr_service, "_engine_plan", lambda _r: [Engine(), Engine()]), \
+                self.assertRaises(Exception):
+            flaresolverr_service._resolve_challenge(req, "GET")
+
+        self.assertEqual(used, [PROXY, PROXY])
 
 
 class ChromeSessionTimezone(unittest.TestCase):

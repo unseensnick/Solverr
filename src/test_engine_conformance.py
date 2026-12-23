@@ -227,6 +227,12 @@ class EngineConformanceTest(unittest.TestCase):
                 self.assertEqual(['action="http://example-site.tld/login"' in markup
                                   for _address, markup in world.forms], [True])
 
+    def test_a_password_in_the_url_is_not_logged(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name), self.assertLogs(level="DEBUG") as logs:
+                harness.solve(World(url="https://user:S3CRET@example-site.tld/"))
+            self.assertNotIn("S3CRET", "".join(logs.output))
+
     def test_a_post_whose_challenge_cleared_is_reported_as_sent(self):
         for harness in HARNESSES:
             with self.subTest(engine=harness.name):

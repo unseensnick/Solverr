@@ -41,6 +41,7 @@ import budget
 import config
 import geo
 import pipeline
+import redact
 import utils
 from detection import CHALLENGE_TITLES, CHALLENGE_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
@@ -133,6 +134,9 @@ class ChromeEngine(Engine):
                 session, fresh = self._sessions.get(session_id, ttl, req.proxy)
                 in_use = session
                 browser_proxy = session.proxy
+                # For the engine that may take over: by then the session can have
+                # been destroyed, and its proxy forgotten.
+                req.proxy = session.proxy
                 # One request at a time on this browser. Waiting counts against
                 # the share, like the launch does, so a queue cannot push the
                 # request past the budget the caller asked for.
@@ -226,7 +230,7 @@ class ChromeEngine(Engine):
             logging.debug("Network.setBlockedURLs failed or unsupported on this webdriver")
 
         # navigate to the page
-        logging.debug(f"Navigating to... {req.url}")
+        logging.debug("Navigating to... %s", redact.url(req.url))
         turnstile_token = None
 
         def navigate(_arg):
@@ -604,7 +608,7 @@ def _get_turnstile_token(driver: WebDriver, tabs: int, deadline: float) -> Optio
         turnstile_token = _turnstile_token_value(driver)
         if turnstile_token:
             if turnstile_token != current_value:
-                logging.info(f"Turnstile token: {turnstile_token}")
+                logging.info("Turnstile token received")
                 return turnstile_token
         logging.debug(f"Failed to extract token possibly click failed")
 

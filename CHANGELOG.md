@@ -17,6 +17,12 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
+- **Destroying a session, or creating one, while a request is using it no longer sends that request out from the server's own address instead of the session's proxy.**
+- **At startup Chrome now uses `PROXY_URL` too, instead of connecting from the server's own address.**
+- **The CAPTCHA service's API key, a proxy password written as `host:port:user:password`, cookies sent in an unusual shape, JSON `postData`, misspelled parameters, Turnstile tokens Chrome solves and API key headers no longer reach the log.** If you share old logs, check them first.
+- **A proxy URL must now be one address like `http://host:port`: a list, `direct://` or `host:port:user:password` is refused with a clear error, and Solverr does not start with such a `PROXY_URL`.**
+- **On Chrome a proxy with a login may now have that login in its URL, or leave out `http://`, as it already could on the stealth engine.**
+- **A cookie that expires more than 400 days ahead no longer fails the request on the stealth engine.**
 
 ### Other
 

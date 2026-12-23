@@ -482,6 +482,27 @@ class ReloadingThePage(unittest.TestCase):
         self.solve("POST", world)
         self.assertEqual(len(world.forms), 1)
 
+    def test_a_failed_navigation_does_not_quote_the_url_login(self):
+        async def fail(_page, _url, **_k):
+            raise Exception('Page.goto: Navigation to "https://user:S3CRET@example-site.tld/" is '
+                            'interrupted\nCall log:\n  - navigating to "https://user:S3CRET@h/"')
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", fail), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(World(url="https://user:S3CRET@example-site.tld/"))
+        self.assertIn("is interrupted", str(caught.exception))
+        self.assertNotIn("S3CRET", str(caught.exception))
+
+    def test_a_refused_cookie_does_not_quote_the_others(self):
+        async def refuse(_context, _cookies):
+            raise Exception('Browser.setCookies: failed with parameters { "value": "S3CRET" }')
+
+        with patch.object(engine_fakes._PlaywrightContext, "add_cookies", refuse), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(World(), cookies=[{"name": "a", "value": "S3CRET"}])
+        self.assertIn("refused the cookies", str(caught.exception))
+        self.assertNotIn("S3CRET", str(caught.exception))
+
     def test_the_paid_solver_does_not_send_an_answered_form_again(self):
         # The site's own answer, carrying a widget nobody has solved.
         world = World(title="Sign in", challenged_for=10 ** 6, selectors=set(TURNSTILE_SELECTORS))

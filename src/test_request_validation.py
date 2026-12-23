@@ -41,6 +41,46 @@ class UrlSchemeTest(unittest.TestCase):
             _validate_url(None)
 
 
+class CookieShape(unittest.TestCase):
+    """Neither engine can set these, and one of them logged every value."""
+
+    def refused(self, cookie):
+        with self.assertRaises(Exception) as caught:
+            validate_request_types(V1RequestBase({"cookies": [cookie]}))
+        self.assertNotIn("S3CRET", str(caught.exception))
+        return str(caught.exception)
+
+    def test_a_cookie_without_a_text_name_and_value_is_refused(self):
+        for cookie in ({"name": "a", "value": 1}, {"value": "S3CRET"}, {"S3CRET": "x"}):
+            with self.subTest(cookie=cookie):
+                self.assertIn("'value'", self.refused(cookie))
+
+    def test_an_unknown_same_site_is_refused(self):
+        self.assertIn("'Lax'", self.refused({"name": "a", "value": "S3CRET", "sameSite": "lax"}))
+
+    def test_an_expiry_that_is_not_a_time_is_refused(self):
+        for key in ("expires", "expiry"):
+            with self.subTest(key=key):
+                self.assertIn("seconds", self.refused({"name": "a", "value": "S3CRET", key: "Wed, 21 Oct"}))
+
+    def test_an_empty_attribute_counts_as_left_out(self):
+        # Chrome's driver fails on a null, with no message at all.
+        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "sameSite": None,
+                                          "expires": None, "expiry": None}]})
+        validate_request_types(req)
+        self.assertEqual(req.cookies, [{"name": "a", "value": "1"}])
+
+    def test_an_expiry_sent_as_text_is_read_as_a_number(self):
+        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "expiry": "1893456000"}]})
+        validate_request_types(req)
+        self.assertEqual(req.cookies[0]["expiry"], 1893456000)
+
+    def test_a_cookie_solverr_returned_is_accepted(self):
+        validate_request_types(V1RequestBase({"cookies": [
+            {"name": "a", "value": "1", "sameSite": "None", "expiry": 1893456000},
+            {"name": "b", "value": "", "sameSite": None}]}))
+
+
 class SessionTtl(unittest.TestCase):
     """A lifetime that cannot mean anything is refused, not silently applied."""
 

@@ -160,6 +160,10 @@ def _to_client_cookies(cookies: list) -> list:
     return converted
 
 
+# The longest a browser keeps a cookie: 400 days.
+_MAX_COOKIE_SECONDS = 400 * 24 * 3600
+
+
 def _to_playwright_cookies(cookies: list, url: str) -> list:
     """Client-supplied cookies to Playwright's shape, accepting either dialect.
 
@@ -185,6 +189,9 @@ def _to_playwright_cookies(cookies: list, url: str) -> list:
             if not translated.get("domain"):
                 translated["domain"] = host
             translated.setdefault("path", "/")
+        if "expires" in translated:
+            # Firefox refuses a later date, where Chrome shortens it.
+            translated["expires"] = min(translated["expires"], time.time() + _MAX_COOKIE_SECONDS)
         converted.append(translated)
     return converted
 
@@ -364,8 +371,9 @@ class StealthEngine(Engine):
         session, fresh = self._sessions.create(session_id, proxy)
         return session.session_id, fresh
 
-    def destroy_session(self, session_id: str) -> bool:
-        return self._sessions.destroy(session_id)
+    @property
+    def session_store(self) -> SessionStore:
+        return self._sessions
 
     def reap_idle(self, ttl: timedelta) -> List[str]:
         return self._sessions.reap_idle(ttl)
@@ -399,6 +407,8 @@ class StealthEngine(Engine):
                 ttl = timedelta(minutes=req.session_ttl_minutes) if req.session_ttl_minutes else None
                 session, _ = self._sessions.get(req.session, ttl, req.proxy)
                 in_use = session
+                # For the engine that may take over, as in the Chrome engine.
+                req.proxy = session.proxy
                 # One request at a time on this browser, the same rule the
                 # Chrome engine follows, taken before the context's own lock so
                 # the wait happens on the request thread and counts against the
@@ -604,8 +614,15 @@ class StealthEngine(Engine):
                     # An earlier POST's data: form still loading in this session
                     # is quoted here, field values included.
                     if '"data:' not in str(e):
-                        raise
+                        raise Exception(redact.browser_error(e)) from None
                     raise Exception(f"Navigation failed: {_INTERRUPTED[0]}") from None
+
+        async def set_cookies(cookies):
+            try:
+                await ctx.context.add_cookies(_to_playwright_cookies(cookies, req.url))
+            except Exception as e:
+                # What follows the brace is every cookie, value included.
+                raise Exception("The browser refused the cookies: " + str(e).split("{", 1)[0]) from None
 
         def was_redirected():
             """Whether the site took the form and sent the browser on."""
@@ -692,16 +709,14 @@ class StealthEngine(Engine):
 
         try:
             await instrument(page)
-            logging.debug(f"Navigating to... {req.url}")
+            logging.debug("Navigating to... %s", redact.url(req.url))
 
             # The navigate-then-cookies-then-navigate order is shared with the
             # Chrome engine (pipeline.py); only the two steps below are this
             # engine's.
             await pipeline.run_async(
                 {pipeline.Step.NAVIGATE: lambda _arg: navigate(page),
-                 pipeline.Step.SET_COOKIES:
-                     lambda cookies: ctx.context.add_cookies(
-                         _to_playwright_cookies(cookies, req.url))},
+                 pipeline.Step.SET_COOKIES: set_cookies},
                 kernel=pipeline.approach, req=req, method=method)
 
             if utils.get_config_log_html():
@@ -939,7 +954,7 @@ class StealthEngine(Engine):
             if kind == "challenge":
                 if logging.getLogger().isEnabledFor(logging.DEBUG):
                     logging.debug("challenge still present (title=%r, url=%s)",
-                                  await page.title(), page.url)
+                                  await page.title(), redact.url(page.url))
                 if has_widget:
                     token = await self._turnstile_token(page)
                     # A standalone Turnstile widget stays in the DOM after solving,

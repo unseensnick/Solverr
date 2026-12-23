@@ -21,7 +21,7 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore
+from sessions import SessionStore, destroy, proxy_for
 
 def _quit_driver(driver) -> None:
     """Close a Selenium driver. The extra close() is a Windows-only quirk kept
@@ -96,7 +96,8 @@ def health_endpoint() -> HealthResponse:
 
 def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
     start_ts = int(time.time() * 1000)
-    logging.info(f"Incoming request => POST /v1 body: {redact.body(utils.object_to_dict(req))}")
+    logged = redact.request(utils.object_to_dict(req), V1RequestBase.__annotations__)
+    logging.info(f"Incoming request => POST /v1 body: {logged}")
     res: V1ResponseBase
     try:
         res = _controller_v1_handler(req)
@@ -246,12 +247,13 @@ def _cmd_sessions_list(req: V1RequestBase) -> V1ResponseBase:
 
 def _cmd_sessions_destroy(req: V1RequestBase) -> V1ResponseBase:
     session_id = req.session
-    existed = SESSIONS_STORAGE.destroy(session_id)
+    # Both pools: an engine fallback can have created a browser under the same id
+    # in the other one, and stopping at the first hit would leave it running
+    # until the reaper notices.
+    stores = [SESSIONS_STORAGE]
     if STEALTH_ENGINE is not None:
-        # Always try both pools: an engine fallback can have created a browser
-        # under the same id in the other one, and stopping at the first hit would
-        # leave it running until the reaper notices.
-        existed = STEALTH_ENGINE.destroy_session(session_id) or existed
+        stores.append(STEALTH_ENGINE.session_store)
+    existed = destroy(session_id, stores)
 
     if not existed:
         raise Exception("The session doesn't exist.")
@@ -483,6 +485,10 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     order = _engine_plan(req)
     host = _host_of(req)
 
+    if req.session:
+        # Settled before the first engine runs. Destroying the session meanwhile
+        # forgets its proxy, and the fallback engine then went out without one.
+        req.proxy = proxy_for(req.session, req.proxy)
     # Set by an engine once the site may have acted on this request's form.
     req.post_sent = False
     last_error = None

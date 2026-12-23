@@ -60,7 +60,7 @@ A request without a session still works. Solverr then starts a browser for that 
 What else to know about sessions:
 
 - **A session belongs to one engine**, the one that created it: `DEFAULT_ENGINE`, unless `sessions.create` names another. Both engines share one set of session ids.
-- **A session keeps the proxy it was created with.** Solverr rebuilds a session's browser when its lifetime runs out, when the cleanup closes it, when the cap evicts it, or when the other engine takes a request over. Every rebuild goes out through that same proxy, never through the server's own address. `sessions.destroy` forgets the session and its proxy.
+- **A session keeps the proxy it was created with.** Solverr rebuilds a session's browser when its lifetime runs out, when the cleanup closes it, when the cap evicts it, or when the other engine takes a request over. Every rebuild goes out through that same proxy, never through the server's own address. `sessions.destroy` forgets the session and its proxy. So does restarting Solverr: set `PROXY_URL`, or send the `proxy` with every request on the session too, so that a session started again after a restart does not go out from the server's own address.
 - **One request at a time.** A session is one browser with one page, so two requests naming it take turns. The wait counts against the second request's own `maxTimeout`, and a request that waits too long is told the session was busy, never handed the other request's page.
 
 ### Automatic cleanup

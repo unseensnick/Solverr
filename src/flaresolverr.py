@@ -12,6 +12,7 @@ from bottle_plugins import prometheus_plugin
 import config
 from dtos import V1RequestBase
 import flaresolverr_service
+import redact
 import utils
 
 
@@ -136,8 +137,7 @@ if __name__ == "__main__":
     logging.getLogger('urllib3').setLevel(logging.ERROR)
     logging.getLogger('selenium.webdriver.remote.remote_connection').setLevel(logging.WARNING)
     logging.getLogger('undetected_chromedriver').setLevel(logging.WARNING)
-    # Its debug lines quote every DevTools message, a POST's form included.
-    logging.getLogger('websockets').setLevel(logging.WARNING)
+    redact.silence_libraries()
 
     logging.info(f'Solverr {utils.get_flaresolverr_version()}')
     logging.debug('Debug log enabled')

@@ -14,7 +14,6 @@ import undetected_chromedriver as uc
 
 import config
 import geo
-import redact
 
 FLARESOLVERR_VERSION = None
 PLATFORM_VERSION = None
@@ -164,6 +163,7 @@ def create_proxy_extension(proxy: dict) -> str:
 def get_webdriver(proxy: dict = None) -> WebDriver:
     global PATCHED_DRIVER_PATH, USER_AGENT
     logging.debug('Launching web browser...')
+    proxy_config = geo.proxy_to_config(proxy)
 
     # undetected_chromedriver
     options = uc.ChromeOptions()
@@ -209,7 +209,7 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # change language depending on which engine answered it. Sent as the
     # "tag, base" pair a desktop browser sends, since --accept-lang is passed
     # through verbatim and a single-element navigator.languages stands out.
-    language = geo.browser_language(geo.proxy_to_config(proxy))
+    language = geo.browser_language(proxy_config)
     options.add_argument('--accept-lang=%s' % geo.accept_language(language))
     # Added after the pair, and deliberately: undetected_chromedriver derives
     # Chrome's --lang from the last argument whose name contains "lang", and
@@ -228,26 +228,27 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     if USER_AGENT is not None:
         options.add_argument('--user-agent=%s' % USER_AGENT)
 
-    if proxy and 'url' in proxy:
+    if proxy_config:
         # WebRTC otherwise sends UDP around the proxy, and hands the page itself
         # the real address. The older --force-webrtc-ip-handling-policy spelling
         # was measured to do nothing on Chromium 156.
         options.add_argument('--webrtc-ip-handling-policy=disable_non_proxied_udp')
 
     proxy_extension_dir = None
-    if proxy and all(key in proxy for key in ['url', 'username', 'password']):
-        proxy_extension_dir = create_proxy_extension(proxy)
-        # The extension supplies the credentials; the switch is what keeps a
-        # request from going around the proxy. Without it a late or missing
-        # extension sent traffic direct and reported success, where this way it
-        # meets the proxy's 407. Host and port only: argv is readable.
-        parsed_proxy = urllib.parse.urlparse(proxy['url'])
-        options.add_argument(_proxy_switch('%s://%s' % (
-            parsed_proxy.scheme, parsed_proxy.netloc.rsplit('@', 1)[-1])))
-    elif proxy and 'url' in proxy:
-        proxy_url = proxy['url']
-        logging.debug("Using webdriver proxy: %s", redact.proxy_url(proxy_url))
-        options.add_argument(_proxy_switch(proxy_url))
+    if proxy_config:
+        server = proxy_config["server"]
+        logging.debug("Using webdriver proxy: %s", server)
+        if server.startswith("socks4:"):
+            logging.warning("With a socks4 proxy Chrome looks website names up itself, outside the "
+                            "proxy. Use socks5 to keep the lookups inside it.")
+        # Without the switch a late or missing extension sent traffic direct and
+        # reported success, where this way it meets the proxy's 407.
+        options.add_argument(_proxy_switch(server))
+        if "username" in proxy_config or "password" in proxy_config:
+            # The switch cannot carry a login, so an extension supplies it.
+            proxy_extension_dir = create_proxy_extension({
+                "url": server, "username": proxy_config.get("username", ""),
+                "password": proxy_config.get("password", "")})
 
     # Everything from here on is inside the try because the extension directory
     # holds the proxy username and password in plaintext, and every step below
@@ -436,7 +437,10 @@ def get_user_agent(driver=None) -> str:
     own_driver = driver is None
     try:
         if own_driver:
-            driver = get_webdriver()
+            # On the configured proxy, because a browser sends requests of its own.
+            # Without the login, which this needs no answer from the proxy for.
+            proxy = geo.proxy_to_config(config.env_proxy())
+            driver = get_webdriver(proxy and {"url": proxy["server"]})
         USER_AGENT = driver.execute_script("return navigator.userAgent")
         # Fix for Chrome 117 | https://github.com/FlareSolverr/FlareSolverr/issues/910
         USER_AGENT = re.sub('HEADLESS', '', USER_AGENT, flags=re.IGNORECASE)

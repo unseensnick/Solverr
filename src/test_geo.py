@@ -73,6 +73,29 @@ class ProxyShapeTest(unittest.TestCase):
         with self.assertRaises(Exception):
             geo.proxy_to_config("http://url.example.com")
 
+    def test_an_address_that_is_not_one_is_refused_without_quoting_it(self):
+        for url in ("p.tld:8080:user:S3CRET", "http://p.tld:8080:user:S3CRET", "ftp://p.tld:1",
+                    "http://user:S3/CRET@p.tld:1", "http=p.tld:80;https=q.tld:80", "http://p.tld:1/x",
+                    "direct://", "http://my host:80", "http://p.tld,direct://"):
+            with self.subTest(url=url), self.assertRaises(Exception) as caught:
+                geo.proxy_to_config({"url": url})
+            self.assertIn("must look like", str(caught.exception))
+            self.assertNotIn("CRET", str(caught.exception))
+
+    def test_a_login_in_the_url_moves_to_its_own_fields(self):
+        self.assertEqual(geo.proxy_to_config({"url": "socks5://us%40er:p%2Fw@[::1]:8080/"}),
+                         {"server": "socks5://[::1]:8080", "username": "us@er", "password": "p/w"})
+
+    def test_the_separate_fields_win_over_a_login_in_the_url(self):
+        cfg = geo.proxy_to_config({"url": "http://a:b@p:1", "username": "u", "password": "p"})
+        self.assertEqual((cfg["username"], cfg["password"]), ("u", "p"))
+
+    def test_socks_means_socks5(self):
+        self.assertEqual(geo.proxy_to_config({"url": "socks://p:1"}), {"server": "socks5://p:1"})
+
+    def test_an_address_without_a_scheme_is_http(self):
+        self.assertEqual(geo.proxy_to_config({"url": "p.tld:8080"}), {"server": "http://p.tld:8080"})
+
     def test_blank_url_is_refused(self):
         with self.assertRaises(Exception):
             geo.proxy_to_config({"url": "   "})
