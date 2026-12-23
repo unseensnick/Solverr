@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import flaresolverr_service
+from detection import looks_like_challenge_html
 from dtos import V1RequestBase
 from engines.base import SolveResult
 
@@ -30,6 +31,7 @@ class FakeEngine:
         result = SolveResult()
         result.url = "https://example-site.tld/"
         result.response = self.response
+        result.is_challenged = looks_like_challenge_html(self.response)
         result.message = "Challenge solved!"
         return result
 

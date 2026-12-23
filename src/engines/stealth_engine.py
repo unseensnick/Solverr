@@ -143,6 +143,11 @@ _PLAYWRIGHT_COOKIE_KEYS = ("name", "value", "url", "domain", "path", "expires",
                            "httpOnly", "secure", "sameSite")
 
 
+def _is_pdf(response) -> bool:
+    media_type = response.headers.get("content-type", "").split(";", 1)[0]
+    return media_type.strip().lower() == "application/pdf"
+
+
 def _to_client_cookies(cookies: list) -> list:
     """Playwright cookies to the shape FlareSolverr clients expect.
 
@@ -610,7 +615,10 @@ class StealthEngine(Engine):
                     logging.debug("post-submit load wait timed out")
             else:
                 try:
-                    await target.goto(req.url, wait_until=wait_until, timeout=0)
+                    loaded = await target.goto(req.url, wait_until=wait_until, timeout=0)
+                    if loaded is None and "#" in req.url:
+                        # Already on this address, so the browser only scrolled.
+                        await target.reload(wait_until=wait_until, timeout=0)
                 except Exception as e:
                     # An earlier POST's data: form still loading in this session
                     # is quoted here, field values included.
@@ -804,8 +812,11 @@ class StealthEngine(Engine):
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
 
-            await self._raise_on_error_page(page)
-            require_an_answer(method, page.url)
+            async def check():
+                await self._raise_on_error_page(page)
+                require_an_answer(method, page.url)
+                await self._past_navigation(
+                    lambda: pipeline.run_async(_looks(page), kernel=pipeline.still_allowed))
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -823,7 +834,7 @@ class StealthEngine(Engine):
                 # Firefox opens a PDF in its viewer, so page.content() would hand
                 # back the viewer rather than the file. This is the one read where
                 # the two engines genuinely differ in what they can produce.
-                pdf = await self._pdf_body(page, main_response)
+                pdf = None if req.returnOnlyCookies else await self._pdf_body(page, main_response)
                 if pdf is not None:
                     return pdf, "application/pdf"
                 return await page.content(), None
@@ -860,6 +871,7 @@ class StealthEngine(Engine):
                 assembly.Read.TOKEN: token,
                 assembly.Read.HEADERS: headers,
                 assembly.Read.WAIT: lambda: asyncio.sleep(req.waitInSeconds),
+                assembly.Read.CHECK: check,
                 assembly.Read.BODY: body,
                 assembly.Read.SCREENSHOT: page.screenshot,
                 assembly.Read.COOKIES: cookies,
@@ -893,12 +905,14 @@ class StealthEngine(Engine):
         """
         if main_response is None:
             return None
-        content_type = main_response.headers.get("content-type", "")
-        if not content_type.lower().startswith("application/pdf"):
+        if not _is_pdf(main_response):
             return None
         try:
             data = await main_response.body()
         except Exception:
+            if main_response.request.method != "GET":
+                # Asking again would be another request, with another answer.
+                raise Exception("The PDF the site answered with is no longer available") from None
             logging.debug("PDF body no longer buffered, refetching", exc_info=True)
             data = await self._refetch_pdf(page, main_response)
         if data is None:
@@ -919,7 +933,7 @@ class StealthEngine(Engine):
         """
         try:
             fetched = await page.request.fetch(main_response.url)
-            if fetched.ok and fetched.headers.get("content-type", "").lower().startswith("application/pdf"):
+            if fetched.ok and _is_pdf(fetched):
                 return await fetched.body()
             logging.warning("PDF refetch answered %s (%s); returning the viewer page instead",
                             fetched.status, fetched.headers.get("content-type", "unknown"))

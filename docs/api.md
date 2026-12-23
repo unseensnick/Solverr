@@ -46,7 +46,7 @@ Opens a URL, clears any challenge, and returns the page.
 | `returnOnlyCookies` | Optional, default false. Return only the cookies, without the page body or headers. |
 | `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. |
 | `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL is a scheme (`http://`, `https://`, `socks4://` or `socks5://`), a host and a port. On Chrome a `socks4://` proxy has to support SOCKS4a. With a password: `{"url": "...", "username": "user", "password": "pass"}`. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with. A request that creates the session gives it this proxy. |
-| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. |
+| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. The response describes the page as it is after the wait. Not used with `returnOnlyCookies`. |
 | `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request: a session does not keep blocking them afterwards. |
 | `tabs_till_verify` | Optional, Chrome engine only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
 
@@ -94,7 +94,7 @@ The stealth engine finds Turnstile checkboxes by itself and does not need this. 
 
 When a URL serves a PDF, the stealth engine returns the file itself, Base64-encoded in `solution.response`, with `solution.contentType` set to `application/pdf`. The Chrome engine returns the browser's PDF viewer page instead, so send `"engine": "stealth"` when you expect a PDF.
 
-Check `contentType` before treating the response as a file. It is missing for ordinary HTML, and also when Solverr could not get the file's bytes and returned the viewer page.
+Check `contentType` before treating the response as a file. It is missing for ordinary HTML, and also when Solverr could not get the file's bytes, or the file is over 32 MiB, and returned the viewer page. When the file answered a `request.post` and its bytes are gone, the request fails, because asking for it again would be a different request.
 
 ## `request.post`
 

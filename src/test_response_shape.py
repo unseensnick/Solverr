@@ -11,10 +11,12 @@ tabs_till_verify path, which is a capability rather than a shared rule.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_response_shape
 """
+import asyncio
 import base64
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from selenium.common import NoSuchElementException, StaleElementReferenceException
 
@@ -24,7 +26,7 @@ import utils
 from dtos import STATUS_OK, V1RequestBase, V1ResponseBase
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine, _TURNSTILE_SELECTOR
-from engines.stealth_engine import _to_client_cookies, _to_playwright_cookies
+from engines.stealth_engine import StealthEngine, _to_client_cookies, _to_playwright_cookies
 
 PDF_BYTES = b"%PDF-1.4 fake document"
 PAGE_URL = "https://example.tld/page"
@@ -62,6 +64,34 @@ class PdfResponseShapeTest(unittest.TestCase):
     def test_pdf_solve_reports_its_content_type(self):
         result = SolveResult(response="ZmFrZQ==", content_type="application/pdf")
         self.assertEqual(_serialized(result)['contentType'], "application/pdf")
+
+
+class PdfBytesTest(unittest.TestCase):
+
+    def body(self, method="GET", content_type="application/pdf", buffered=False):
+        """What the stealth engine returns; the site sends `other` when asked again."""
+        kept = AsyncMock(return_value=b"own") if buffered else AsyncMock(side_effect=Exception("gone"))
+        answer = SimpleNamespace(url=PAGE_URL, headers={"content-type": content_type}, body=kept,
+                                 request=SimpleNamespace(method=method))
+        again = SimpleNamespace(ok=True, status=200, headers={"content-type": "application/pdf"},
+                                body=AsyncMock(return_value=b"other"))
+        page = SimpleNamespace(request=SimpleNamespace(fetch=AsyncMock(return_value=again)))
+        engine = StealthEngine.__new__(StealthEngine)
+        encoded = asyncio.run(engine._pdf_body(page, answer))
+        return encoded and base64.b64decode(encoded)
+
+    def test_the_bytes_the_browser_kept_are_returned(self):
+        self.assertEqual(self.body(method="POST", buffered=True), b"own")
+
+    def test_a_page_s_pdf_can_be_fetched_again(self):
+        self.assertEqual(self.body(content_type="Application/PDF; charset=x"), b"other")
+
+    def test_a_form_s_pdf_is_never_replaced_by_another(self):
+        with self.assertRaisesRegex(Exception, "no longer available"):
+            self.body(method="POST")
+
+    def test_a_type_that_only_starts_like_a_pdf_is_not_one(self):
+        self.assertIsNone(self.body(content_type="application/pdfx", buffered=True))
 
 
 class PassthroughBodyTest(unittest.TestCase):

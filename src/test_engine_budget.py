@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import budget
 import flaresolverr_service
 import utils
+from detection import looks_like_challenge_html
 from dtos import V1RequestBase
 from engines import chrome_engine, stealth_engine
 from engines.base import SolveResult
@@ -62,6 +63,7 @@ class FakeEngine:
         result = SolveResult()
         result.url = "https://example-site.tld/"
         result.response = self.response
+        result.is_challenged = looks_like_challenge_html(self.response)
         result.message = "Challenge solved!"
         return result
 

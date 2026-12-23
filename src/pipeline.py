@@ -22,9 +22,9 @@ no such help. That is a capability boundary, pinned by
 import logging
 from enum import Enum, auto
 
-from detection import (ACCESS_DENIED_SELECTORS, ACCESS_DENIED_TITLES,
-                       CHALLENGE_SELECTORS, CHALLENGE_TITLES,
-                       INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS)
+from detection import (ACCESS_DENIED_SELECTORS, CHALLENGE_SELECTORS,
+                       INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS,
+                       is_challenge_title, is_denied_title)
 
 BLOCKED_MESSAGE = ('Cloudflare has blocked this request. '
                    'Probably your IP is banned for this site, check in your web browser.')
@@ -74,6 +74,28 @@ def approach(req, method: str):
         yield Step.NAVIGATE, None
 
 
+def _denied_by(title: str):
+    if is_denied_title(title):
+        return title
+    for selector in ACCESS_DENIED_SELECTORS:
+        if (yield Look.SELECTOR, selector):
+            return selector
+    return None
+
+
+def still_allowed():
+    """Raise when the page about to be returned is a block.
+
+    The verdict was taken earlier: a cleared challenge can lead to a block, and
+    a page can turn into one during `waitInSeconds`.
+
+    Driven by `run` or `run_async` below rather than called directly.
+    """
+    title = yield Look.TITLE, None
+    if (yield from _denied_by(title)):
+        raise Exception(BLOCKED_MESSAGE)
+
+
 def verdict(*, turnstile_is_a_challenge: bool):
     """Yield each look in the order it must happen, and decide from the answers.
 
@@ -84,12 +106,9 @@ def verdict(*, turnstile_is_a_challenge: bool):
     """
     title = yield Look.TITLE, None
 
-    for denied in ACCESS_DENIED_TITLES:
-        if title.startswith(denied):
-            return Verdict.DENIED, False, denied
-    for selector in ACCESS_DENIED_SELECTORS:
-        if (yield Look.SELECTOR, selector):
-            return Verdict.DENIED, False, selector
+    denied = yield from _denied_by(title)
+    if denied:
+        return Verdict.DENIED, False, denied
 
     # Only looked for by an engine that could act on one. Chrome cannot reach a
     # checkbox without a tab count from the caller, so asking would cost a round
@@ -100,9 +119,8 @@ def verdict(*, turnstile_is_a_challenge: bool):
             if (yield Look.SELECTOR, selector):
                 return Verdict.CHALLENGE, True, selector
 
-    for challenge in CHALLENGE_TITLES:
-        if challenge.lower() == title.lower():
-            return Verdict.CHALLENGE, is_turnstile, title
+    if is_challenge_title(title):
+        return Verdict.CHALLENGE, is_turnstile, title
     for selector in CHALLENGE_SELECTORS:
         if (yield Look.SELECTOR, selector):
             return Verdict.CHALLENGE, is_turnstile, selector
@@ -143,7 +161,7 @@ def post_delivered(*, found: Verdict):
         return True
     if found is Verdict.DENIED:
         return False
-    if (yield Look.TITLE, None).lower() in (title.lower() for title in CHALLENGE_TITLES):
+    if is_challenge_title((yield Look.TITLE, None)):
         return False
     for selector in INTERSTITIAL_SELECTORS:
         if (yield Look.SELECTOR, selector):

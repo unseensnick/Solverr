@@ -102,6 +102,12 @@ class World:
     # (url, html) a site's own script guard moves to once the page has had time
     # to run its scripts, which is what an engine's settle gives it.
     moves_to: tuple = None
+    # What the page is once `waitInSeconds` is over: "blocked" or "error".
+    turns_into: str = ""
+    # The site answers with no page: a 204 or a download.
+    no_page: bool = False
+    # The browser already shows this address, so a `#` in it loads nothing.
+    already_there: bool = False
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
     # times shows its own error page instead and lets driver.get return.
     unreachable: bool = False
@@ -126,6 +132,12 @@ class World:
         if self.moves_to:
             self.final_url, self.html = self.moves_to
             self.moves_to = None
+
+    def wait_over(self):
+        if self.turns_into == "blocked":
+            self.title, self.looks, self.challenged_for = "Access denied", [], 10 ** 6
+        elif self.turns_into == "error":
+            self.unreachable = self.error_page = True
 
     def read_title(self) -> str:
         self.looks.append(1)
@@ -202,7 +214,12 @@ class _SeleniumDriver:
         return self._world.read_title()
 
     def get(self, _url):
-        self._world.navigations.append(1)
+        if not self._world.no_page and not self._world.already_there:
+            self._world.navigations.append(1)
+
+    def refresh(self):
+        if not self._world.no_page:
+            self._world.navigations.append(1)
 
     def delete_cookie(self, _name):
         pass
@@ -225,6 +242,8 @@ class _SeleniumDriver:
         return None
 
     def execute_cdp_cmd(self, cmd, params):
+        if cmd == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"loaderId": str(len(self._world.navigations))}}}
         if cmd == "Network.setCookie":
             self._world.cookies_set.append(params)
             self._world.order.append("cookies")
@@ -255,17 +274,17 @@ class _SeleniumDriver:
         # The shape Chrome actually writes: a JSON string per entry, wrapping a
         # CDP message. An earlier Document response is included on purpose, so a
         # reader that takes the first one instead of the last is caught.
-        def entry(url, headers):
+        def entry(url, headers, frame="page"):
             return {"message": json.dumps({"message": {
                 "method": "Network.responseReceived",
-                "params": {"type": "Document",
+                "params": {"type": "Document", "frameId": frame,
                            "response": {"url": url, "headers": headers}}}})}
         return [entry("https://example-site.tld/challenge", {"cf-mitigated": "challenge"}),
                 entry(self._world.url, self._world.response_headers),
                 # An iframe is a Document too, and a cleared Cloudflare page
                 # leaves one behind, after the page's own response.
                 entry("https://challenges.cloudflare.com/turnstile",
-                      {"content-type": "text/html", "cf-ray": "iframe"})]
+                      {"content-type": "text/html", "cf-ray": "iframe"}, frame="iframe")]
 
     def get_screenshot_as_png(self):
         # Raw bytes, like Selenium's own: the base64 encoding is the kernel's job
@@ -359,6 +378,8 @@ class ChromeHarness:
             # stealth settle (a load-state wait) is not.
             if seconds and seconds != _SETTLE_POLL_SECONDS:
                 driver.waited = True
+                if seconds == fields.get("waitInSeconds"):
+                    world.wait_over()
 
         import utils
         self.request = req
@@ -445,7 +466,12 @@ class _PlaywrightPage:
     def locator(self, selector):
         return _PlaywrightLocator(self.world, selector)
 
+    async def reload(self, **_k):
+        self.world.navigations.append(1)
+
     async def goto(self, url, **_k):
+        if self.world.already_there:
+            return None
         self.world.navigations.append(1)
         if is_form_page(url) and self.world.service_worker:
             if url.startswith("data:"):
@@ -612,6 +638,8 @@ class StealthHarness:
         async def _slept(seconds, *a, **k):
             if seconds:
                 ctx.page.waited = True
+                if seconds == fields.get("waitInSeconds"):
+                    world.wait_over()
             return await real_sleep(0)
 
         async def run():

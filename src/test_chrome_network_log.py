@@ -8,8 +8,10 @@ life of the session.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_chrome_network_log
 """
+import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from dtos import V1RequestBase
@@ -58,6 +60,35 @@ class DrainedOnEveryRequest(unittest.TestCase):
         solve(driver, boom)
 
         self.assertEqual(driver.log_reads, 1)
+
+
+class HeadersOfThePage(unittest.TestCase):
+
+    def headers(self, *responses, url):
+        entries = [{"message": json.dumps({"message": {
+            "method": "Network.responseReceived",
+            "params": {"type": "Document", "frameId": frame,
+                       "response": {"url": at, "headers": {"from": name}}}}})}
+            for frame, at, name in responses]
+        driver = SimpleNamespace(get_log=lambda _kind: entries, current_window_handle="page")
+        with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
+            return chrome_engine._response_headers(driver, url)
+
+    def test_an_iframe_never_answers_for_a_page_that_renamed_itself(self):
+        # history.pushState changes the address without another response.
+        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
+                                      ("frame", "https://a.tld/frame", "iframe"),
+                                      url="https://a.tld/renamed"), {"from": "page"})
+
+    def test_a_later_download_does_not_answer_for_the_page(self):
+        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
+                                      ("page", "https://a.tld/file.zip", "download"),
+                                      url="https://a.tld/#part"), {"from": "page"})
+
+    def test_an_iframe_of_the_same_address_does_not_either(self):
+        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
+                                      ("frame", "https://a.tld/", "iframe"),
+                                      url="https://a.tld/"), {"from": "page"})
 
 
 if __name__ == "__main__":

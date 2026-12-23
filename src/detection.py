@@ -6,6 +6,9 @@ solves a request. Ported from FlareSolverr's original in-line lists.
 """
 import re
 
+# A title is a block when it is one of these, or starts with one and names
+# Cloudflare: "Access denied | example-site.tld used Cloudflare to restrict
+# access". A bare prefix also matched a site's own page about denied access.
 ACCESS_DENIED_TITLES = [
     # Cloudflare
     'Access denied',
@@ -26,7 +29,7 @@ CHALLENGE_TITLES = [
 ]
 CHALLENGE_SELECTORS = [
     # Cloudflare
-    '#cf-challenge-running', '.ray_id', '.attack-box', '#cf-please-wait', '#challenge-spinner', '#trk_jschal_js', '#turnstile-wrapper', '.lds-ring',
+    '#cf-challenge-running', '.ray_id', '.attack-box', '#cf-please-wait', '#challenge-spinner', '#trk_jschal_js', '#turnstile-wrapper',
     # Language-independent Cloudflare interstitial markers. The challenge title is
     # localized (e.g. "Vent litt ..." in Norwegian), so title matching alone misses
     # it when the browser locale isn't English; these are present regardless.
@@ -49,8 +52,7 @@ TURNSTILE_SELECTORS = [
 # own Turnstile widget when both carry the same token input. Deliberately a tight
 # subset of CHALLENGE_SELECTORS rather than the whole list: most of that list is
 # either shared with an embedded widget ('#turnstile-wrapper'), generic enough for
-# an ordinary page to match by accident ('.lds-ring' is a common CSS spinner,
-# 'div.vc div.text-box h2' is a shape), or present on solved pages (the
+# an ordinary page to match by accident ('div.vc div.text-box h2' is a shape), or present on solved pages (the
 # challenge-platform beacon). Matching one of those on a page that only holds a
 # widget would stop the filled token from ever counting as solved, which costs
 # the whole maxTimeout; missing a real interstitial only costs one fast retry on
@@ -95,6 +97,15 @@ CHALLENGE_HTML_MARKERS = (
 )
 
 
+def is_denied_title(title: str) -> bool:
+    return any(title == denied or (title.startswith(denied) and "Cloudflare" in title)
+               for denied in ACCESS_DENIED_TITLES)
+
+
+def is_challenge_title(title: str) -> bool:
+    return title.lower() in [challenge.lower() for challenge in CHALLENGE_TITLES]
+
+
 def looks_like_challenge_html(html: str) -> bool:
     """Whether returned HTML is itself an unsolved Cloudflare challenge page.
 
@@ -105,8 +116,6 @@ def looks_like_challenge_html(html: str) -> bool:
         return False
     low = html.lower()
     match = re.search(r'<title[^>]*>(.*?)</title>', low, re.S)
-    if match:
-        title = match.group(1).strip()
-        if any(t.lower() in title for t in CHALLENGE_TITLES):
-            return True
+    if match and is_challenge_title(match.group(1).strip()):
+        return True
     return any(marker in low for marker in CHALLENGE_HTML_MARKERS)

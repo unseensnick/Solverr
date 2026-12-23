@@ -23,7 +23,9 @@ The rules pinned here, all of which a client can observe:
   from the engine: the real response headers when RESPONSE_HEADERS is on, an
   empty map when it is off. Both engines answer the same question the same way,
   so a client cannot tell which one solved its request.
-- The wait happens before the body is read, which is the point of asking for it.
+- **The wait comes first, then a check that the page is still one to return.**
+  The page can move, be blocked or fail during the wait, and reading the URL and
+  headers before it paired them with another page's body.
 - **The cookie jar is read last**, after the wait and after everything else.
 - The screenshot is opt-in and is encoded here, so both engines hand over raw
   bytes and only one of them decides what the field looks like.
@@ -32,15 +34,17 @@ import base64
 import logging
 from enum import Enum, auto
 
+import detection
 from engines.base import SolveResult
 
 
 class Read(Enum):
     """A value only the engine can fetch. The order they appear in is the rule."""
+    WAIT = auto()
+    CHECK = auto()         # raises when the page is a block or an error page
     URL = auto()
     USER_AGENT = auto()
     TOKEN = auto()
-    WAIT = auto()
     HEADERS = auto()       # the page's response headers, or {} when off
     BODY = auto()          # (text, content_type or None)
     SCREENSHOT = auto()    # raw bytes
@@ -55,16 +59,23 @@ def assembly(req, message: str):
     result = SolveResult()
     result.status = 200
     result.message = message
+    if not req.returnOnlyCookies and req.waitInSeconds and req.waitInSeconds > 0:
+        logging.info("Waiting %s seconds before returning the response...", req.waitInSeconds)
+        yield Read.WAIT
+    yield Read.CHECK
+
     result.url = yield Read.URL
     result.user_agent = yield Read.USER_AGENT
     result.turnstile_token = yield Read.TOKEN
 
     if not req.returnOnlyCookies:
         result.headers = yield Read.HEADERS
-        if req.waitInSeconds and req.waitInSeconds > 0:
-            logging.info("Waiting %s seconds before returning the response...", req.waitInSeconds)
-            yield Read.WAIT
-        result.response, result.content_type = yield Read.BODY
+    # Read for returnOnlyCookies too: the cookies of a challenge page are no
+    # clearance, and only the page tells.
+    page, content_type = yield Read.BODY
+    result.is_challenged = content_type is None and detection.looks_like_challenge_html(page)
+    if not req.returnOnlyCookies:
+        result.response, result.content_type = page, content_type
 
     if req.returnScreenshot:
         result.screenshot = base64.b64encode((yield Read.SCREENSHOT)).decode("ascii")

@@ -44,9 +44,15 @@ class VerdictTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(decide(title=title)[0], Verdict.DENIED)
 
-    def test_a_denied_title_matches_on_a_prefix(self):
-        # startswith, not equality: upstream's list is prefixes.
-        self.assertEqual(decide(title=ACCESS_DENIED_TITLES[0] + " - example")[0], Verdict.DENIED)
+    def test_cloudflare_s_longer_block_title_is_denied(self):
+        self.assertEqual(decide(title="Access denied | example-site.tld used Cloudflare "
+                                      "to restrict access")[0], Verdict.DENIED)
+
+    def test_a_page_about_denied_access_is_not_a_block(self):
+        self.assertEqual(decide(title="Access denied troubleshooting")[0], Verdict.NONE)
+
+    def test_a_loading_spinner_is_not_a_challenge(self):
+        self.assertEqual(decide(present={".lds-ring"})[0], Verdict.NONE)
 
     def test_every_denied_selector_is_denied(self):
         for selector in ACCESS_DENIED_SELECTORS:
@@ -175,8 +181,7 @@ class PostDeliveredTest(unittest.TestCase):
         self.assertTrue(self.delivered(Verdict.CHALLENGE, title=CHALLENGE_TITLES[0], redirected=True))
 
     def test_a_page_that_only_resembles_a_challenge_is_an_answer(self):
-        # ".lds-ring" is a common loading spinner.
-        self.assertTrue(self.delivered(Verdict.CHALLENGE, present=[".lds-ring"]))
+        self.assertTrue(self.delivered(Verdict.CHALLENGE, present=["#turnstile-wrapper"]))
 
 
 class SettledVerdictTest(unittest.TestCase):

@@ -94,6 +94,33 @@ class EngineConformanceTest(unittest.TestCase):
                     with self.subTest(method=method), self.assertRaises(Exception):
                         harness.solve(World(unreachable=True), method=method, postData="a=b")
 
+    def test_a_page_blocked_or_lost_during_the_wait_fails_the_request(self):
+        for harness in HARNESSES:
+            for turns_into in ("blocked", "error"):
+                for method in ("GET", "POST"):
+                    with self.subTest(engine=harness.name, turns_into=turns_into, method=method), \
+                            self.assertRaises(Exception):
+                        harness.solve(World(turns_into=turns_into), method=method, postData="a=1",
+                                      waitInSeconds=3)
+
+    def test_a_page_that_only_scrolls_and_then_brings_none_fails(self):
+        with self.assertRaisesRegex(Exception, "without a page"):
+            HARNESSES[0].solve(World(url="https://example-site.tld/#part", no_page=True))
+
+    def test_chrome_fails_when_the_site_answers_without_a_page(self):
+        # Playwright's goto raises for this by itself.
+        with self.assertRaisesRegex(Exception, "without a page"):
+            HARNESSES[0].solve(World(no_page=True))
+
+    def test_an_address_the_browser_is_already_on_is_loaded_again(self):
+        # With a # in it the browser only scrolls, so a session handed back the
+        # page of an earlier request, and cookies sent along were never used.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(url="https://example-site.tld/#part", already_there=True)
+                harness.solve(world)
+                self.assertEqual(len(world.navigations), 1)
+
     def test_an_ordinary_solve_reports_200(self):
         for name, result, _ in self.each():
             with self.subTest(engine=name):

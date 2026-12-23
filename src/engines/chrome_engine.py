@@ -237,7 +237,7 @@ class ChromeEngine(Engine):
             if method == "POST":
                 form.submit()
             else:
-                driver.get(req.url)
+                _load(driver, req.url)
 
         def set_cookies(cookies):
             for cookie in cookies:
@@ -361,6 +361,11 @@ class ChromeEngine(Engine):
             turnstile_token = _await_turnstile_token(
                 driver, budget.solve_deadline(started, timeout))
 
+        def check():
+            _raise_on_error_page(driver)
+            require_an_answer(method, driver.current_url)
+            pipeline.run(looks, kernel=pipeline.still_allowed)
+
         # Order and field rules live in assembly.py, shared with the stealth
         # engine. Only the reads below are Chrome's, and none of them is a rule.
         return assembly.run(req, message, {
@@ -369,10 +374,39 @@ class ChromeEngine(Engine):
             assembly.Read.TOKEN: lambda: turnstile_token,
             assembly.Read.HEADERS: lambda: _response_headers(driver, driver.current_url),
             assembly.Read.WAIT: lambda: time.sleep(req.waitInSeconds),
+            assembly.Read.CHECK: check,
             assembly.Read.BODY: lambda: (driver.page_source, None),
             assembly.Read.SCREENSHOT: lambda: driver.get_screenshot_as_png(),
             assembly.Read.COOKIES: lambda: driver.get_cookies(),
         })
+
+
+def _load(driver: WebDriver, url: str) -> None:
+    """Load `url`, and fail when the site answered without a page.
+
+    driver.get() returns normally after a 204 or a download, with the page that
+    was there before still in place: a session's previous one, or the browser's
+    start page.
+    """
+    before = _document_id(driver)
+    driver.get(url)
+    if before is None or _document_id(driver) != before:
+        return
+    if "#" in url and _same_document(driver.current_url, url):
+        # Already on this address, so the browser only scrolled.
+        driver.refresh()
+        if _document_id(driver) != before:
+            return
+    raise Exception("The site answered without a page, for example with a 204 or a download")
+
+
+def _document_id(driver: WebDriver) -> Optional[str]:
+    """Names the document being shown; another one is given a new id."""
+    try:
+        return driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["loaderId"]
+    except Exception:
+        logging.debug("could not tell which document is shown", exc_info=True)
+        return None
 
 
 def _raise_on_error_page(driver: WebDriver) -> None:
@@ -390,8 +424,9 @@ def _raise_on_error_page(driver: WebDriver) -> None:
         logging.debug("could not check for an error page", exc_info=True)
         return
     if location.startswith("chrome-error://"):
-        code = re.search(r"net::ERR_[A-Z_]+|ERR_[A-Z_]+", driver.page_source or "")
-        raise Exception(f"Navigation failed: {code.group(0) if code else 'Chrome error page'}")
+        # The page's script names other codes too, so only the one it shows counts.
+        code = re.search(r"errorCode\W+(ERR_[A-Z_]+)", driver.page_source or "")
+        raise Exception(f"Navigation failed: {'net::' + code.group(1) if code else 'Chrome error page'}")
 
 
 def _settle(driver: WebDriver, deadline: float) -> None:
@@ -424,12 +459,12 @@ def _response_headers(driver: WebDriver, page_url: str) -> dict:
     Selenium has no API for these, so the browser is asked at launch to log
     network events (see get_webdriver) and the document responses are picked out
     of that log here. An iframe is a Document too, and a Cloudflare challenge
-    leaves one behind, so the entry has to be matched against the URL the caller
-    is getting back rather than taken as whichever came last. The stealth engine
-    reports its main-frame navigation response for the same reason.
+    leaves one behind, so only the main frame's count, whose id is the window
+    handle. The stealth engine reports its main-frame navigation response for the
+    same reason.
 
-    Falls back to the last document entry when nothing matches, which is what a
-    redirect chain that ends on a URL the log never named looks like.
+    Of those, the one for the URL the caller is getting back, or else the last: a
+    page can change its address by script without another response.
     """
     if not config.response_headers():
         return {}
@@ -438,13 +473,14 @@ def _response_headers(driver: WebDriver, page_url: str) -> dict:
         return {}
 
     page, last = {}, {}
+    main_frame = driver.current_window_handle
     for entry in entries:
         try:
             message = json.loads(entry['message'])['message']
             if message.get('method') != 'Network.responseReceived':
                 continue
             params = message.get('params') or {}
-            if params.get('type') != 'Document':
+            if params.get('type') != 'Document' or params.get('frameId') != main_frame:
                 continue
             response = params.get('response') or {}
             headers = response.get('headers') or {}

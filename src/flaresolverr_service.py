@@ -12,7 +12,6 @@ from urllib.parse import urlparse
 _HTTP_URL = re.compile(r'^https?://', re.IGNORECASE)
 
 import config
-import detection
 import geo
 import redact
 import utils
@@ -457,15 +456,6 @@ def _engine_plan(req: V1RequestBase) -> list:
     return order
 
 
-def _looks_challenged(result: SolveResult) -> bool:
-    """Heuristic: does the returned HTML still look like an unsolved challenge?
-
-    Catches the known failure where an engine reports success but hands back the
-    "Just a moment..." page. Only applies when full HTML was returned.
-    """
-    return detection.looks_like_challenge_html(result.response)
-
-
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     """Solve ``req``, trying each planned engine within one shared budget.
 
@@ -537,7 +527,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
                             engine.name, e, order[i + 1].name)
             continue
 
-        challenged = _looks_challenged(result)
+        challenged = result.is_challenged
         if not is_last and challenged and not req.post_sent:
             last_error = Exception(f"Engine '{engine.name}' returned an unsolved challenge page")
             last_result = result

@@ -18,6 +18,13 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
 - **Destroying a session, or creating one, while a request is using it no longer sends that request out from the server's own address instead of the session's proxy.**
+- **Chrome no longer returns the previous page, or its own start page, as a success when a website answers with a download or with nothing.**
+- **With `waitInSeconds`, the URL and headers now describe the same page as the HTML, and a page that turns into a block or error page during the wait is reported as a failure.**
+- **A page with a common loading spinner, or a title that only starts like a challenge or "Access denied", is no longer mistaken for a challenge or an IP ban.**
+- **In a session, a URL with a `#` is loaded again instead of returning the page an earlier request left there, and `cookies` sent with it are used.**
+- **With `returnOnlyCookies`, Solverr now tries the other engine when the first one is still on a challenge page.**
+- **Chrome no longer reports an embedded frame's headers as the page's own when `RESPONSE_HEADERS` is on.**
+- **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
 - **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password.
 - **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.
 - **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
