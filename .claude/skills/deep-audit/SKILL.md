@@ -94,9 +94,12 @@ Read these, and pass them to the workflow verbatim as `ground`:
 
 - **`parked`**: the `## Parked` section of `Handoff.md` (gitignored, on disk), if it has one. Parked
   items are not findings.
-- **`ledger`**: the table rows in [ledger.md](ledger.md). A finding refuted before is not raised again
-  while its reason still holds. Only verifiers see it, filtered to the rows whose location names a file
-  the finding cites and each reason cut to its first sentence; finders never carry it.
+- **`ledger`**: the output of `pwsh .claude/skills/deep-audit/ledger.ps1 load`, one line per row of
+  [ledger.jsonl](ledger.jsonl). Each row carries its file's blob when it was refuted, so its status is
+  decided by the code: `holds` while the file is unchanged, `recheck` once it has changed, and a row
+  whose file is gone is left out. Only verifiers see it, filtered to the files a finding cites and each
+  reason cut to its first sentence; a `recheck` row is a lead to re-verify, not a refutation to lean on.
+  Finders never carry it.
 
 Deliberate divergences live in `docs/dev/upstream-sync.md`, and the engine-layer rulings in
 `docs/dev/engine-layer-architecture.md`. The agents are told to read those themselves; don't inline them.
@@ -175,10 +178,19 @@ Say plainly that the run was read-only, and which findings still need a live che
 
 ## Step 5: The ledger
 
-Append each refuted finding to [ledger.md](ledger.md) as one row: the range, `file:line`, the claim in
-a short phrase, why it was refuted. **Leave the file uncommitted**; committing it is the owner's call.
-A row stops holding once its reason stops being true, so a later run may re-raise it with the new
-evidence.
+Each refuted finding goes to the one place that keeps it, by why it was refuted:
+
+- **A test already pins it**: nothing is written; the test is the record.
+- **It is that way by design or by a ruling**: if `docs/dev/upstream-sync.md` or
+  `docs/dev/engine-layer-architecture.md` records the decision, write a row of kind `design` naming that
+  doc. If neither does, write no row and list it under Stale docs, so the owner adds the record.
+- **Otherwise**: a row of kind `false-premise`, `harmless` or `upstream`.
+
+Write rows with `pwsh .claude/skills/deep-audit/ledger.ps1 add -Path <rows.json>`, a JSON array of
+`{file, symbol, line, claim, reason, kind, doc, range}` with `file` repo-relative and `symbol` the
+function or class the finding is about (it survives edits a line number does not). **Leave the ledger
+uncommitted**; committing it is the owner's call. `ledger.ps1 prune` drops rows whose file is gone, and
+`ledger.ps1 render` prints the ledger as a table.
 
 ## Rules
 
