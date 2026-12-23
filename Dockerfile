@@ -55,6 +55,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # resolve the same browser location.
 ENV XDG_CACHE_HOME=/cache
 RUN apt-get update \
+    # The Node that Playwright bundles links against it, and the slim base lacks it.
+    && apt-get install -y --no-install-recommends libatomic1 \
     && playwright install-deps firefox \
     && mkdir -p /cache \
     && python -m invisible_playwright fetch \
@@ -63,7 +65,7 @@ RUN apt-get update \
     # carries one copy, not two. STEALTHFOX_GEOIP_MMDB below then pins it: the
     # library otherwise re-checks for a newer build on every call and would
     # re-download over the baked copy, which would make baking it pointless.
-    && python -c "import shutil; from pathlib import Path; from invisible_core.download import ensure_geoip_mmdb; src = ensure_geoip_mmdb(); shutil.move(str(src), '/cache/geoip.mmdb'); shutil.rmtree(src.parent, ignore_errors=True)" \
+    && python -c "import shutil; from pathlib import Path; from invisible_core._geoip_db import ensure_geoip_mmdb; src = ensure_geoip_mmdb(); shutil.move(str(src), '/cache/geoip.mmdb'); shutil.rmtree(src.parent, ignore_errors=True)" \
     && chmod -R o+rwX /cache \
     && rm -rf /var/lib/apt/lists/*
 
@@ -71,8 +73,8 @@ RUN apt-get update \
 # network round trip. The data ages with the image and refreshes on each
 # release, which is the right trade: a stale IP-to-country mapping shifts a
 # timezone at worst, and the engines treat a wrong zone as non-fatal anyway.
-# Belongs to invisible-core (20.15.0, held by the exact invisible-playwright
-# pin), so re-check this name when that pin moves.
+# Belongs to invisible-core, held by the exact invisible-playwright pin, so
+# re-check this name when that pin moves.
 ENV STEALTHFOX_GEOIP_MMDB=/cache/geoip.mmdb
 
 USER flaresolverr

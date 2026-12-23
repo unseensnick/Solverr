@@ -9,6 +9,7 @@ across requests.
 """
 import asyncio
 import base64
+import importlib
 import logging
 import threading
 import time
@@ -17,6 +18,7 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 from typing import List, Optional, Tuple
 
+from invisible_playwright._pw.async_api import Page as VendoredPage
 from invisible_playwright.async_api import InvisiblePlaywright
 from playwright_captcha import CaptchaType, ClickSolver, FrameworkType, TwoCaptchaSolver
 
@@ -94,6 +96,14 @@ _CHALLENGE_CONFIRM_SECONDS = 1.0
 # and harmless for non-interactive interstitials (no checkbox to click). We handle
 # the solve outcome ourselves, so quiet its internal noise to keep logs readable.
 logging.getLogger("playwright_captcha").setLevel(logging.CRITICAL)
+
+# invisible-playwright drives a vendored copy of Playwright, so its pages are not
+# instances of the class playwright-captcha checks for, and both Cloudflare
+# readers would report no sitekey. They accept a second page class, meant for
+# patchright, which is not installed here.
+for _kind in ("cloudflare_interstitial", "cloudflare_turnstile"):
+    importlib.import_module(
+        "playwright_captcha.captchas.%s.detect_data" % _kind).PatchrightPage = VendoredPage
 
 
 # Keys Playwright's add_cookies accepts. Anything else (notably Selenium's
@@ -206,8 +216,8 @@ class StealthContext:
             timezone=timezone,
             # Concrete rather than "auto" so this browser and Chrome get the
             # same country, and so the library resolves no language of its own.
-            # Behind a proxy it still looks up the exit IP on every launch, for
-            # the WebRTC address, which is non-fatal there.
+            # It still looks up the exit IP on every launch, for the WebRTC
+            # address, and a service that does not answer is non-fatal there.
             locale=language,
             # Firefox renders application/json in a built-in viewer, so
             # page.content() would hand back the viewer's markup instead of the

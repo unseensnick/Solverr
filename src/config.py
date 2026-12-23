@@ -161,9 +161,8 @@ def geo_ip_lookup_urls() -> list:
     the exit IP is looked up for the browser timezone and language.
 
     Comma-separated, each an https URL whose whole response body is the
-    caller's IP. https only, because a lookup travels through the proxy of the
-    request that triggered it, which any /v1 caller picks: over plain http that
-    proxy would read the whole request, including any token in the URL. Added in front rather than replacing, so the services a
+    caller's IP. https only, so nothing on the way reads the request, including
+    any token in the URL. Only a direct connection asks them. Added in front rather than replacing, so the services a
     deployment already relies on are still tried after them (within the same
     lookup budget, see geo.extend_lookup_urls). Read once at startup, so a bad
     entry warns once and is dropped.

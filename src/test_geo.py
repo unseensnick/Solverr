@@ -7,12 +7,15 @@ cache, and every way resolution can go wrong.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_geo
 """
+import contextlib
+import importlib
+import io
 import os
 import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import config
 import geo
@@ -108,23 +111,18 @@ class PinnedTimezoneTest(unittest.TestCase):
             geo.browser_identity(geo.proxy_to_config(PROXY))
         resolve.assert_not_called()
 
-    def test_a_pinned_zone_is_not_looked_up_for_the_language(self):
-        asked = []
-        with _env(BROWSER_TIMEZONE='America/Chicago'), \
-             patch.object(geo, '_load_resolver',
-                          return_value=(lambda tz, _p: asked.append(tz) or _Geo(tz, None),
-                                        lambda _ip, _p: 'de-DE')):
-            geo.browser_language(geo.proxy_to_config(PROXY))
-        self.assertEqual(asked, ['America/Chicago'])
+    def test_a_pinned_zone_survives_the_language_lookup(self):
+        prepare = Mock(side_effect=_resolver())
+        with patch.object(geo, '_load_resolver', return_value=prepare):
+            self.assertEqual(geo._from_egress(None, 'America/Chicago'), ('America/Chicago', 'de-DE'))
 
     def test_a_pinned_language_is_not_looked_up_for_the_zone(self):
-        asked = []
+        prepare = Mock(side_effect=_resolver(language='nb-NO'))
         with _env(LANG='de_DE.UTF-8'), \
-             patch.object(geo, '_load_resolver',
-                          return_value=(lambda _tz, _p: _Geo('Europe/Berlin', None),
-                                        lambda ip, _p: asked.append(ip) or 'nb-NO')):
-            geo.browser_identity(geo.proxy_to_config(PROXY))
-        self.assertEqual(asked, [])
+             patch.object(geo, '_load_resolver', return_value=prepare):
+            self.assertEqual(geo.browser_identity(geo.proxy_to_config(PROXY)),
+                             ('Europe/Berlin', 'de-DE'))
+        self.assertEqual(prepare.call_args.args[2], 'de-DE')
 
 
 class ResolvedTimezoneTest(unittest.TestCase):
@@ -230,17 +228,16 @@ class FailedResolutionCacheTest(unittest.TestCase):
             self.assertEqual(_tz(PROXY), 'Europe/Berlin')
 
 
-class _Geo:
-    """Stands in for invisible_core's SessionGeo."""
+def _resolver(zone='Europe/Berlin', language='de-DE'):
+    """Stands in for invisible_core's prepare_session_geo: one call, both halves.
 
-    def __init__(self, timezone, egress_ip):
-        self.timezone = timezone
-        self.egress_ip = egress_ip
-
-
-def _resolver(zone='Europe/Berlin', ip='198.51.100.9', language='de-DE'):
-    """A (prepare_session_geo, resolve_session_locale) pair, as the library's."""
-    return (lambda _tz, _proxy: _Geo(zone, ip), lambda _ip, _proxy: language)
+    Like the library, it answers with a requested value as given and never
+    raises for a language it could not look up: it says en-US instead."""
+    def prepare(timezone, _proxy, locale):
+        tag = locale if locale != 'auto' else language
+        return types.SimpleNamespace(timezone=timezone or zone,
+                                     locale=types.SimpleNamespace(primary=tag))
+    return prepare
 
 
 class ResolutionFailureTest(unittest.TestCase):
@@ -249,22 +246,34 @@ class ResolutionFailureTest(unittest.TestCase):
     def test_a_raising_zone_resolver_reports_no_zone(self):
         def boom(*_args):
             raise RuntimeError("could not discover the proxy egress IP")
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')), \
+        with patch.object(geo, '_load_resolver', return_value=boom), \
              self.assertLogs(level='WARNING'):
             self.assertIsNone(geo._from_egress({"server": "http://proxy.tld:8080"})[0])
 
-    def test_a_raising_zone_resolver_still_reports_a_language(self):
+    def test_a_failed_lookup_keeps_what_was_pinned(self):
         def boom(*_args):
             raise RuntimeError("nope")
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')), \
+        with patch.object(geo, '_load_resolver', return_value=boom), \
              self.assertLogs(level='WARNING'):
-            self.assertEqual(geo._from_egress(None)[1], 'de-DE')
+            self.assertEqual(geo._from_egress(None, None, 'de-DE'), (None, 'de-DE'))
 
-    def test_a_raising_language_resolver_reports_no_language(self):
-        def boom(*_args):
-            raise RuntimeError("nope")
-        with patch.object(geo, '_load_resolver', return_value=(_resolver()[0], boom)):
-            self.assertIsNone(geo._from_egress(None)[1])
+    def test_a_failed_lookup_with_a_pinned_zone_leaks_no_service_token(self):
+        # Through the real library, which prints the failure itself, service
+        # URLs included, unless it is asked for the zone.
+        library = importlib.import_module('invisible_core._geo')
+
+        def down(*_args, **_kwargs):
+            raise OSError("down")
+
+        with patch.dict(library._NAME_ECHOES, {'v4': ('https://me:pw@echo.tld/ip?token=t0k3n',)}), \
+             patch.object(library, '_http_get', down), \
+             contextlib.redirect_stderr(io.StringIO()) as printed, \
+             self.assertLogs(level='WARNING') as logs:
+            found = geo._from_egress(None, 'Europe/Berlin')
+        self.assertEqual(found, ('Europe/Berlin', None))
+        self.assertIn('echo.tld', logs.output[0])
+        for secret in ('t0k3n', 'me:pw'):
+            self.assertNotIn(secret, logs.output[0] + printed.getvalue())
 
     def test_an_empty_zone_reports_no_zone(self):
         with patch.object(geo, '_load_resolver', return_value=_resolver(zone='')):
@@ -274,18 +283,16 @@ class ResolutionFailureTest(unittest.TestCase):
         with patch.object(geo, '_load_resolver', return_value=None):
             self.assertEqual(geo._from_egress(None), (None, None))
 
-    def test_the_language_reuses_the_zone_lookup_ip(self):
-        seen = []
-        with patch.object(geo, '_load_resolver',
-                          return_value=(lambda _tz, _p: _Geo('Europe/Berlin', '198.51.100.9'),
-                                        lambda ip, _p: seen.append(ip) or 'de-DE')):
-            geo._from_egress(None)
-        self.assertEqual(seen, ['198.51.100.9'])
+    def test_one_lookup_answers_both_halves(self):
+        prepare = Mock(side_effect=_resolver())
+        with patch.object(geo, '_load_resolver', return_value=prepare):
+            self.assertEqual(geo._from_egress(None), ('Europe/Berlin', 'de-DE'))
+        prepare.assert_called_once_with('', None, 'auto')
 
     def test_the_proxy_password_is_never_logged(self):
         def boom(*_args):
             raise RuntimeError("nope")
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')), \
+        with patch.object(geo, '_load_resolver', return_value=boom), \
              self.assertLogs(level='WARNING') as logs:
             geo._from_egress(geo.proxy_to_config(PROXY))
         self.assertNotIn('s3cr3t-pass', logs.output[0])
@@ -294,7 +301,8 @@ class ResolutionFailureTest(unittest.TestCase):
         def boom(*_args):
             raise RuntimeError("nope")
         inline = {"url": "http://proxyuser:s3cr3t-pass@proxy.tld:8080"}
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')),              self.assertLogs(level='WARNING') as logs:
+        with patch.object(geo, '_load_resolver', return_value=boom), \
+             self.assertLogs(level='WARNING') as logs:
             geo._from_egress(geo.proxy_to_config(inline))
         self.assertNotIn('s3cr3t-pass', logs.output[0])
 
@@ -304,7 +312,8 @@ class ResolutionFailureTest(unittest.TestCase):
         def boom(*_args):
             raise RuntimeError("Failed to parse: "
                                "http://proxyuser:p%40ss%20w%2Frd%231@proxy.tld:8080")
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')),              self.assertLogs(level='WARNING') as logs:
+        with patch.object(geo, '_load_resolver', return_value=boom), \
+             self.assertLogs(level='WARNING') as logs:
             geo._from_egress(geo.proxy_to_config({"url": "http://proxy.tld:8080",
                                                   "username": "proxyuser",
                                                   "password": "p@ss w/rd#1"}))
@@ -315,7 +324,8 @@ class ResolutionFailureTest(unittest.TestCase):
         # error, so the message carries the password the config kept separate.
         def boom(*_args):
             raise RuntimeError("Failed to parse: http://proxyuser:s3cr3t-pass@proxy.tld:8080")
-        with patch.object(geo, '_load_resolver', return_value=(boom, lambda *_a: 'de-DE')),              self.assertLogs(level='WARNING') as logs:
+        with patch.object(geo, '_load_resolver', return_value=boom), \
+             self.assertLogs(level='WARNING') as logs:
             geo._from_egress(geo.proxy_to_config(PROXY))
         self.assertNotIn('s3cr3t-pass', logs.output[0])
 
@@ -636,24 +646,38 @@ class LookupUrlsSettingTest(unittest.TestCase):
 class ExtendLookupUrlsTest(unittest.TestCase):
     """The configured services go in front of the library's, which stay."""
 
-    BUILTIN = ('https://api.ipify.org', 'https://icanhazip.com', 'https://checkip.amazonaws.com')
+    BUILTIN = {'v4': ('https://api.ipify.org', 'https://ipv4.icanhazip.com'),
+               'v6': ('https://api6.ipify.org',)}
+
+    def library(self):
+        return types.SimpleNamespace(_NAME_ECHOES=dict(self.BUILTIN))
 
     def extended(self, library, **env):
         with _env(**env), patch.dict(sys.modules, {'invisible_core._geo': library}):
             geo.extend_lookup_urls()
         return library
 
-    def test_configured_services_are_tried_first(self):
-        library = self.extended(types.SimpleNamespace(_IP_ECHO_ENDPOINTS=self.BUILTIN),
-                                GEO_IP_LOOKUP_URLS='https://echo.tld/ip')
-        self.assertEqual(library._IP_ECHO_ENDPOINTS, ('https://echo.tld/ip',) + self.BUILTIN)
+    def test_configured_services_are_tried_first_for_both_address_families(self):
+        library = self.extended(self.library(), GEO_IP_LOOKUP_URLS='https://echo.tld/ip')
+        self.assertEqual(library._NAME_ECHOES,
+                         {family: ('https://echo.tld/ip',) + urls
+                          for family, urls in self.BUILTIN.items()})
 
     def test_a_builtin_service_named_again_moves_to_the_front_once(self):
-        library = self.extended(types.SimpleNamespace(_IP_ECHO_ENDPOINTS=self.BUILTIN),
-                                GEO_IP_LOOKUP_URLS='https://icanhazip.com')
-        self.assertEqual(library._IP_ECHO_ENDPOINTS,
-                         ('https://icanhazip.com', 'https://api.ipify.org',
-                          'https://checkip.amazonaws.com'))
+        library = self.extended(self.library(), GEO_IP_LOOKUP_URLS='https://ipv4.icanhazip.com')
+        self.assertEqual(library._NAME_ECHOES['v4'],
+                         ('https://ipv4.icanhazip.com', 'https://api.ipify.org'))
+
+    def test_the_installed_library_still_has_the_list(self):
+        # The list is private to the library, so only the real package can say
+        # that a version bump moved it. The unit tests passed on one that had.
+        library = importlib.import_module('invisible_core._geo')
+        with patch.dict(library._NAME_ECHOES), \
+             _env(GEO_IP_LOOKUP_URLS='https://echo.tld/ip'), \
+             self.assertNoLogs(level='WARNING'):
+            geo.extend_lookup_urls()
+            asked = library._question_urls(library.road_of(None))
+        self.assertEqual(asked['v4'][0][0], 'https://echo.tld/ip')
 
     def test_unset_says_nothing_even_without_the_library_list(self):
         # A Chrome-only image has no stealth stack; nobody asked for anything.
@@ -665,11 +689,11 @@ class ExtendLookupUrlsTest(unittest.TestCase):
         # extending any later leaves that lookup, and its cached answer, on the
         # built-in services only.
         import flaresolverr_service
-        library = types.SimpleNamespace(_IP_ECHO_ENDPOINTS=self.BUILTIN)
+        library = self.library()
         seen = []
 
         def user_agent():
-            seen.append(library._IP_ECHO_ENDPOINTS[0])
+            seen.append(library._NAME_ECHOES['v4'][0])
             return 'UA'
 
         with _env(GEO_IP_LOOKUP_URLS='https://echo.tld/ip'), \
@@ -683,8 +707,7 @@ class ExtendLookupUrlsTest(unittest.TestCase):
 
     def test_the_startup_line_names_hosts_without_their_tokens(self):
         with self.assertLogs(level='INFO') as logs:
-            self.extended(types.SimpleNamespace(_IP_ECHO_ENDPOINTS=self.BUILTIN),
-                          GEO_IP_LOOKUP_URLS='https://echo.tld/ip?token=t0k3n')
+            self.extended(self.library(), GEO_IP_LOOKUP_URLS='https://echo.tld/ip?token=t0k3n')
         self.assertNotIn('t0k3n', str(logs.output))
 
     def test_a_library_without_the_list_is_reported(self):
@@ -697,11 +720,22 @@ class LoadResolverTest(unittest.TestCase):
     """A stealth stack that is absent degrades quietly; one that moved does not."""
 
     def test_a_reshaped_library_is_reported(self):
-        # invisible_core 36 dropped resolve_session_locale. Without a warning
+        # invisible_core has moved its resolvers before. Without a warning
         # every browser lands on the container's zone and en-US unexplained.
         with patch.dict(sys.modules, {'invisible_core': types.ModuleType('invisible_core')}), \
              self.assertLogs(level='WARNING'):
             geo._load_resolver()
+
+    def test_the_installed_library_answers_a_fully_pinned_call(self):
+        # The real function, so a changed signature or result shape fails here
+        # rather than as a warning on a deployer's first request.
+        library = importlib.import_module('invisible_core._geo')
+        exit_ = library.Exit('198.51.100.9', '198.51.100.9', None, None, None)
+        with patch.object(library, 'measure_exit', return_value=exit_), \
+             self.assertNoLogs(level='WARNING'):
+            session = geo._load_resolver()('Europe/Berlin', None, 'de-DE')
+        self.assertEqual((session.timezone, session.exit.seen, session.locale.primary),
+                         ('Europe/Berlin', '198.51.100.9', 'de-DE'))
 
     def test_a_missing_library_stays_quiet(self):
         with patch.dict(sys.modules, {'invisible_core': None}), \
