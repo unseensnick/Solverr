@@ -12,6 +12,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Other
 
 - The stealth engine's browser is updated from invisible-playwright 0.7.2 to 0.64.1.
+- On arm64 the stealth engine runs the Firefox build that Byparr publishes, because the library no longer has one.
 
 ## [1.9.3]
 

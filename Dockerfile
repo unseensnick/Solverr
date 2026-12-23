@@ -12,7 +12,29 @@ RUN apt-get update \
     && equivs-build adwaita-icon-theme \
     && mv adwaita-icon-theme_*.deb /adwaita-icon-theme.deb
 
-FROM python:3.15-slim-bookworm
+# The browser library no longer publishes a Linux arm64 Firefox, so arm64 takes
+# Byparr's build of the same Firefox version. When the invisible-playwright pin
+# moves, look for a newer one and update all four values together.
+FROM python:3.15-slim-bookworm AS arm64-browser
+ARG ARM64_BROWSER_URL=https://github.com/ThePhaseless/firefox_antidetect_patch/releases/download/firefox-73-arm64
+ADD --checksum=sha256:4b5ba77749977fe18fb0214fd1e9ea1adcca192f95440bab96cfcc3d4f51ae8c --chmod=644 \
+    $ARM64_BROWSER_URL/seal.json /opt/invisible/seal.json
+ADD --checksum=sha256:605b760b0e5bb85ad872059456b23548bde041b366e70cef3154690e9f405f66 \
+    $ARM64_BROWSER_URL/firefox-159.0-stealth-linux-arm64.tar.gz /browser.tar.gz
+# The library looks for a directory named after the seal's tag, version and build.
+RUN tree=/opt/invisible/engine/firefox-73_159.0_20261209161758 \
+    && mkdir -p "$tree" \
+    && tar xzf /browser.tar.gz --no-same-owner -C "$tree" \
+    && chmod -R a+rX /opt/invisible
+
+FROM python:3.15-slim-bookworm AS base-amd64
+
+FROM python:3.15-slim-bookworm AS base-arm64
+COPY --from=arm64-browser /opt/invisible /opt/invisible
+ENV INVISIBLE_SEAL_FILE=/opt/invisible/seal.json \
+    INVISIBLE_PLAYWRIGHT_ENGINE_DIR=/opt/invisible/engine
+
+FROM base-${TARGETARCH}
 
 # Copy dummy packages
 COPY --from=builder /*.deb /
