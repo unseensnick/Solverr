@@ -3,15 +3,14 @@ name: Release
 # Creates a GitHub Release with notes from the matching CHANGELOG.md [version]
 # section (never [Unreleased]): the bold headline of each Additions/Changes/Fixes
 # entry becomes a one-line note, Other entries pass through in full. The detail
-# stays in the file, linked below. Docker images are published separately by
-# release-docker.yml.
+# stays in the file, linked below.
 #
-# Triggered by pushing a `v*.*.*` tag, or manually from the Actions tab
-# (workflow_dispatch) with a version + optional note.
+# The last step of release-docker.yml, so a release is never announced without
+# its image. Can also be run from the Actions tab with a version + optional note,
+# to write the notes again.
 
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_call:
   workflow_dispatch:
     inputs:
       version:
@@ -39,11 +38,14 @@ jobs:
 
       - name: Resolve version tag
         id: vars
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=v${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          # Empty when release-docker.yml calls this, which runs on the tag.
+          if [ -n "$VERSION" ]; then
+            echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install parse-changelog
@@ -52,7 +54,7 @@ jobs:
       - name: Prepare release body
         env:
           TAG: ${{ steps.vars.outputs.tag }}
-          MESSAGE: ${{ github.event.inputs.message }}
+          MESSAGE: ${{ inputs.message }}
         run: |
           set -e
           version="${TAG#v}"

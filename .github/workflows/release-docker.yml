@@ -1,9 +1,13 @@
 name: Docker release
 
-# Builds and publishes the multi-arch image to GitHub Container Registry
-# (ghcr.io/<owner>/<repo>) on version tags. Uses the built-in GITHUB_TOKEN, so
-# no extra secrets are needed. Only amd64 + arm64 are built: the stealth engine
-# bundles Camoufox/Firefox, which has no 386/armv7 build.
+# Publishes a release from a version tag, in this order: build each architecture
+# on a machine of its own, start that very image and load a page with both
+# engines, then tag it on GitHub Container Registry (ghcr.io/<owner>/<repo>), and
+# last create the GitHub Release. An image that does not build or start leaves
+# nothing public: until the tags are set it can only be found by its digest.
+#
+# Only amd64 + arm64 are built: the stealth engine bundles Camoufox/Firefox,
+# which has no 386/armv7 build.
 
 on:
   push:
@@ -14,14 +18,37 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
+  image:
+    name: Build and start (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+    outputs:
+      # Each machine sets its own one.
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # ghcr.io only takes lower case.
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Check that the version has release notes
+        if: github.ref_type == 'tag'
+        run: grep -qF "## [${GITHUB_REF_NAME#v}]" CHANGELOG.md
 
       - name: Docker metadata
         id: meta
@@ -29,14 +56,7 @@ jobs:
         with:
           # metadata-action lowercases the image name (ghcr requires lowercase).
           images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha
-          # Move :latest only when building a version tag.
-          flavor: latest=${{ github.ref_type == 'tag' }}
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to ghcr.io
@@ -46,15 +66,99 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push without a tag
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          # arm64 is built under QEMU emulation and is slow for this large
-          # browser image. Drop it if you only run amd64 hosts.
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
           # No build cache: a cached apt layer would ship an old Chromium. The
           # large layers come out identical in every build anyway.
+
+      - name: Start it
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker run -d --name solverr --shm-size=1g \
+            -v "$PWD/.github/image_check.py:/image_check.py:ro" \
+            -v "$PWD/html_samples:/html_samples:ro" "$IMAGE@$DIGEST"
+
+      - name: Run the browser-free suite inside it
+        run: docker exec -w /app solverr python -m unittest discover -s . -p "test_*.py" -t .
+
+      - name: Load a page and submit a form with both engines
+        run: docker exec solverr python -u /image_check.py
+
+      - name: Warnings and errors in its log
+        if: failure()
+        run: docker logs solverr 2>&1 | grep -E " (ERROR|WARNING) |Traceback" | cut -c1-300 | head -40 || true
+
+      - name: Hand over the digest
+        id: digest
+        run: echo "${{ matrix.arch }}=${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Tag the images
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Re-running an older release must not move :latest back.
+      - name: See whether this is the newest version
+        id: newest
+        run: |
+          newest="$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v*.*.*')"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" = "$newest" ]; then
+            echo "is_newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_newest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.newest.outputs.is_newest }}
+            type=sha
+          flavor: latest=${{ steps.newest.outputs.is_newest }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag both images as one
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ghcr.io/${{ github.repository }}
+          AMD64: ${{ needs.image.outputs.amd64 }}
+          ARM64: ${{ needs.image.outputs.arm64 }}
+        run: |
+          image="${IMAGE,,}"
+          names=()
+          while read -r name; do names+=(-t "$name"); done <<< "$TAGS"
+          docker buildx imagetools create "${names[@]}" "$image@${AMD64:?}" "$image@${ARM64:?}"
+
+  release:
+    name: GitHub Release
+    needs: publish
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml

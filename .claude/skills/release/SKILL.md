@@ -12,7 +12,7 @@ allowed-tools:
 
 Cut a release. The mechanical steps are in [docs/dev/release.md](../../../docs/dev/release.md); this skill adds the decision, the preflight, and the verification that the ritual alone does not cover.
 
-**Tagging is publication.** The tag push triggers `release-docker.yml` and `release.yml`, which build the multi-arch image and create the public GitHub Release. Confirm with the owner before pushing, every time, even when they asked for a release.
+**Tagging is publication.** The tag push triggers `release-docker.yml`, which builds and starts both images, tags them on ghcr and then creates the public GitHub Release through `release.yml`. Confirm with the owner before pushing, every time, even when they asked for a release.
 
 ## Step 1: Decide the version
 
@@ -58,8 +58,8 @@ If the commit is not on `main`, stop and report it. Never tag a commit that is n
 
 `gh` resolves the repo from git remotes, so **keep passing `-R unseensnick/Solverr` explicitly**. `origin` is the only remote now, but a re-added FlareSolverr remote would silently point every read at the upstream project's workflow runs, and the failure mode is concluding that nothing triggered.
 
-1. `gh run list -R unseensnick/Solverr --limit 4`: both `Release` and `Docker release` should appear on the new tag.
-2. Wait out the Docker build with `gh run watch <id> -R unseensnick/Solverr --exit-status`. It is a multi-arch build and takes a while.
+1. `gh run list -R unseensnick/Solverr --limit 4`: `Docker release` should appear on the new tag. It creates the GitHub Release as its last job, so there is no separate `Release` run.
+2. Wait out the Docker build with `gh run watch <id> -R unseensnick/Solverr --exit-status`. It builds and starts both images first, so it takes a while. If one fails, nothing was published: fix it and cut the next version.
 3. `gh release view v<version> -R unseensnick/Solverr` to check the generated body reads correctly.
 4. `docker manifest inspect ghcr.io/unseensnick/solverr:<version>` and `:latest`, and confirm both resolve to the same digests for `linux/amd64` and `linux/arm64`. Matching digests are what prove `:latest` actually moved.
 
