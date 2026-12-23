@@ -4,6 +4,8 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.9.3]
+
 ### Fixes
 
 - **The stealth engine now reloads a Cloudflare challenge that has not cleared after 12 seconds, instead of waiting out the whole `maxTimeout`.** It needs at least 8 seconds left to do so.
