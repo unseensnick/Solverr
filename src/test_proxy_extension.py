@@ -114,7 +114,7 @@ class DiskAndFeatureFlagsTest(unittest.TestCase):
         self.assertIn('OptimizationGuideOnDeviceModel', switch.split('=', 1)[1].split(','))
 
 
-def _launch_flags():
+def _launch_flags(proxy=None):
     """The arguments get_webdriver hands Chrome, with no browser launched."""
     seen = {}
 
@@ -129,10 +129,30 @@ def _launch_flags():
             patch.object(geo, 'browser_timezone', return_value="UTC"), \
             patch('undetected_chromedriver.Chrome', side_effect=chrome):
         try:
-            utils.get_webdriver()
+            utils.get_webdriver(proxy)
         except Exception:
             pass
     return seen['args']
+
+
+class NoProxyTest(unittest.TestCase):
+
+    def test_webrtc_is_left_alone(self):
+        self.assertFalse([a for a in _launch_flags() if 'webrtc' in a])
+
+
+class ProxyNameTest(unittest.TestCase):
+
+    def test_a_host_the_driver_would_read_as_an_option_is_still_used(self):
+        # undetected_chromedriver drops any argument containing "headless", and
+        # reads a language or a profile path out of the other two.
+        for host in ("headless-gw", "lang.example", "user-data-dir.example"):
+            for login in ({}, {"username": "u", "password": "p"}):
+                with self.subTest(host=host, login=bool(login)):
+                    switch = next(a for a in _launch_flags({"url": f"http://{host}:1", **login})
+                                  if a.startswith("--proxy-server="))
+                    self.assertEqual(switch.lower(), f"--proxy-server=http://{host}:1")
+                    self.assertNotRegex(switch, "headless|lang|user-data-dir")
 
 
 class ExtensionLoadTest(unittest.TestCase):
@@ -186,6 +206,20 @@ class ExtensionLoadTest(unittest.TestCase):
         driver = _TargetsDriver([[self.WORKER]])
         self.launch(lambda options=None, **kwargs: driver.opened(options))
         self.assertIn('--proxy-server=http://p:1', driver.arguments)
+
+    def test_webrtc_may_not_go_around_the_proxy(self):
+        plain = {"url": "http://p:1"}
+        for proxy in (plain, {**plain, "username": "u", "password": "p"}):
+            with self.subTest(proxy=proxy):
+                seen = []
+
+                def chrome(options=None, **_kwargs):
+                    seen.extend(options.arguments)
+                    raise RuntimeError("not launching a browser in a test")
+
+                with self.assertRaises(RuntimeError):
+                    self.launch(chrome, proxy)
+                self.assertIn('--webrtc-ip-handling-policy=disable_non_proxied_udp', seen)
 
     def test_credentials_in_the_url_stay_off_the_command_line(self):
         driver = _TargetsDriver([[self.WORKER]])

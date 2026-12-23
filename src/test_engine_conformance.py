@@ -170,6 +170,13 @@ class EngineConformanceTest(unittest.TestCase):
                 result = harness.solve(world, method="POST", postData="a=1")
                 self.assertEqual(result.turnstile_token, "0.ALREADY-SOLVED")
 
+    def test_a_post_answered_with_no_page_does_not_return_the_form(self):
+        # A 204 or a download leaves the browser on the form that was submitted.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name), self.assertRaises(Exception):
+                harness.solve(World(final_url="data:text/html;charset=utf-8,<form>"),
+                              method="POST", postData="a=1")
+
     def test_a_returned_cookie_never_carries_the_playwright_key(self):
         for name, result, _ in self.each():
             with self.subTest(engine=name):

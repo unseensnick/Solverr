@@ -78,4 +78,4 @@ To use your own services, list them in `GEO_IP_LOOKUP_URLS`, separated by commas
 - answer with nothing but the IP address, as plain text. `https://ifconfig.co/ip` works; its JSON form does not.
 - answer quickly. All the services share one 15-second limit per lookup, so one of yours that hangs uses up time the built-in ones would have had.
 
-Behind a proxy, the stealth engine also looks up the IP address through the proxy every time it starts a browser, to give the browser's WebRTC the right address. That happens even when `BROWSER_GEO` or both halves are set. It uses the same list of services, and a failure there never stops the browser from starting.
+Behind a proxy, the stealth engine also looks up the IP address through the proxy every time it starts a browser. That happens even when `BROWSER_GEO` or both halves are set. It uses the same list of services, and a failure there never stops the browser from starting. Neither engine lets a website use WebRTC to go around the proxy.

@@ -4,6 +4,19 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.9.4]
+
+### Fixes
+
+- **A website can no longer use WebRTC to find your real IP address when either engine is behind a proxy.**
+- **Chrome now uses a proxy whose address contains the word `headless`, instead of ignoring it and connecting directly.**
+- **The stealth engine no longer submits a form twice when the site accepts it and the next page gets stuck on a challenge.**
+- **A failed POST through the stealth engine no longer writes the form's values, passwords included, to the log.**
+- **The stealth engine now fails when a site's response is corrupted, instead of returning the browser's error page as a success.**
+- **A POST that a site answers without a page now fails on both engines, instead of returning the submitted form as a success.**
+- **The stealth engine now waits for a slow answer to a POST to arrive in full, instead of returning part of the page.**
+- **Repeated POSTs in a stealth session to a hostname that does not exist now fail within about 10 seconds instead of using up `maxTimeout`.**
+
 ## [1.9.3]
 
 ### Fixes
