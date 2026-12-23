@@ -243,6 +243,11 @@ def env_proxy() -> Optional[dict]:
     return {"url": url, "username": username, "password": password}
 
 
+def session_marks_file() -> Optional[str]:
+    """Where to note which sessions had a proxy, or None outside the image, which has the folder."""
+    return "/config/proxied-sessions" if os.path.isdir("/config") else None
+
+
 def _int_env(name: str, default: int) -> int:
     raw = os.environ.get(name, str(default)).strip()
     try:

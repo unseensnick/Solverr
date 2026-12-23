@@ -9,6 +9,8 @@ address while still reporting success.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_session_proxy
 """
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -21,6 +23,13 @@ from engines.stealth_engine import StealthEngine
 from sessions import SessionStore
 
 PROXY = {"url": "http://residential:8080"}
+
+
+def setUpModule():
+    # Inside the image the real file exists, and these tests would write to it.
+    chosen = patch.object(sessions.config, "session_marks_file", lambda: None)
+    chosen.start()
+    unittest.addModuleCleanup(chosen.stop)
 
 
 class _Builder:
@@ -42,6 +51,7 @@ class SessionProxy(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
+        sessions._marks = None
 
     def test_a_session_records_the_proxy_it_was_built_with(self):
         session, _ = store_with(_Builder()).create("s", PROXY)
@@ -169,6 +179,7 @@ class DestroyedMidRequest(unittest.TestCase):
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
+        sessions._marks = None
 
     def test_the_request_carries_on_with_the_proxy_of_the_session_it_got(self):
         # The id can be destroyed, and its proxy forgotten, right after.
@@ -218,6 +229,7 @@ class DestroyedMidRequest(unittest.TestCase):
         for before in (None, PROXY):
             with self.subTest(before=before):
                 sessions._PROXY_BY_ID.clear()
+                sessions._marks = None
                 if before:
                     sessions._remember_proxy("s", before)
                 with self.assertRaises(RuntimeError):
@@ -229,6 +241,7 @@ class DestroyedMidRequest(unittest.TestCase):
         for fails in (False, True):
             with self.subTest(fails=fails):
                 sessions._PROXY_BY_ID.clear()
+                sessions._marks = None
 
                 def build(proxy):
                     if proxy == other:
@@ -269,11 +282,120 @@ class DestroyedMidRequest(unittest.TestCase):
         self.assertEqual(used, [PROXY, PROXY])
 
 
+class AfterARestart(unittest.TestCase):
+    """The proxy itself is gone by then, login included, so what is kept says only that there was one."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = os.path.join(folder.name, "sessions")
+        self.addCleanup(self.restart)
+        chosen = patch.object(sessions.config, "session_marks_file", lambda: self.file)
+        chosen.start()
+        self.addCleanup(chosen.stop)
+        self.restart()
+        self.builder = _Builder()
+        self.store = store_with(self.builder)
+
+    @staticmethod
+    def restart():
+        sessions._PROXY_BY_ID.clear()
+        sessions._marks = None
+
+    def test_a_session_that_had_a_proxy_is_refused_instead_of_going_direct(self):
+        self.store.create("s", PROXY)
+        self.restart()
+        with patch.dict(os.environ, {"PROXY_URL": "http://env:1"}):
+            for proxy in (None, {"url": "http://env:1"}):
+                with self.subTest(proxy=proxy), self.assertRaisesRegex(Exception, "sessions.create"):
+                    store_with(self.builder).get("s", proxy=proxy)
+        self.assertEqual(self.builder.proxies, [PROXY])
+
+    def test_a_request_that_brings_the_proxy_carries_on(self):
+        self.store.create("s", PROXY)
+        self.restart()
+        store_with(self.builder).get("s", proxy=PROXY)
+        self.assertEqual(self.builder.proxies, [PROXY, PROXY])
+
+    def test_creating_or_destroying_the_session_settles_it(self):
+        for settle in (lambda store: store.create("s", None), lambda store: store.destroy("s")):
+            with self.subTest():
+                store_with(self.builder).create("s", PROXY)
+                self.restart()
+                settle(store_with(self.builder))
+                self.restart()
+                self.assertIsNone(sessions.proxy_for("s", None))
+
+    def test_a_session_on_the_configured_proxy_needs_no_mark(self):
+        with patch.dict(os.environ, {"PROXY_URL": PROXY["url"]}):
+            self.store.create("s", PROXY)
+        self.restart()
+        self.assertIsNone(sessions.proxy_for("s", None))
+
+    def test_a_session_pushed_out_of_memory_is_refused_too(self):
+        self.store.create("s", PROXY)
+        with patch.object(sessions, "_PROXY_MEMORY", 1):
+            self.store.create("other", None)
+        with self.assertRaises(Exception):
+            sessions.proxy_for("s", None)
+
+    def test_a_failed_rebuild_keeps_the_mark(self):
+        self.store.create("s", PROXY)
+        self.restart()
+
+        def fail(_proxy):
+            raise RuntimeError("no browser")
+
+        with self.assertRaises(RuntimeError):
+            SessionStore(build=fail, teardown=None).get("s", proxy=PROXY)
+        self.restart()
+        with self.assertRaises(Exception):
+            sessions.proxy_for("s", None)
+
+    def test_the_file_holds_neither_the_name_nor_the_proxy(self):
+        self.store.create("my-session", {"url": "http://residential:1", "password": "S3CRET"})
+        with open(self.file, encoding="utf-8") as kept:
+            written = kept.read()
+        self.assertEqual(len(written.split()), 1)
+        for secret in ("my-session", "residential", "S3CRET"):
+            self.assertNotIn(secret, written)
+
+    def test_the_file_keeps_to_its_limit(self):
+        with patch.object(sessions, "_MARKS_KEPT", 2):
+            for name in ("a", "b", "c"):
+                self.store.create(name, PROXY)
+        self.restart()
+        self.assertIsNone(sessions.proxy_for("a", None))
+        with self.assertRaises(Exception):
+            sessions.proxy_for("c", None)
+
+    def test_a_session_in_use_outlasts_newer_ones(self):
+        with patch.object(sessions, "_MARKS_KEPT", 2):
+            self.store.create("daily", PROXY)
+            self.store.create("b", PROXY)
+            self.store.get("daily")
+            self.store.create("c", PROXY)
+        self.restart()
+        with self.assertRaises(Exception):
+            sessions.proxy_for("daily", None)
+
+    def test_destroying_without_naming_a_session_says_there_is_none(self):
+        with self.assertRaisesRegex(Exception, "doesn't exist"):
+            flaresolverr_service._cmd_sessions_destroy(V1RequestBase({"cmd": "sessions.destroy"}))
+
+    def test_an_unwritable_folder_does_not_stop_a_session(self):
+        self.file = os.path.join(self.file, "missing", "sessions")
+        with self.assertLogs(level="WARNING"):
+            _session, fresh = self.store.create("s", PROXY)
+        self.assertTrue(fresh)
+
+
 class ChromeSessionTimezone(unittest.TestCase):
     """The Chrome browser's timezone has to describe the exit it really uses."""
 
     def setUp(self):
         sessions._PROXY_BY_ID.clear()
+        sessions._marks = None
 
     def test_the_timezone_follows_the_session_proxy_not_the_request(self):
         store = store_with(_Builder())

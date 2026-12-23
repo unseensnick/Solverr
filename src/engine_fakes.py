@@ -590,6 +590,7 @@ class _Response:
 
 class _StealthCtx:
     def __init__(self, world: World):
+        self.proxy_config = {"server": "http://p:1"}
         self.page = _PlaywrightPage(world)
         self.context = self.page.context
         self.user_agent = world.user_agent

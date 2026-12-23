@@ -18,6 +18,10 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
 - **Destroying a session, or creating one, while a request is using it no longer sends that request out from the server's own address instead of the session's proxy.**
+- **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password.
+- **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.
+- **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
+- **A `debug` log no longer contains screenshots, nor whole pages unless `LOG_HTML` is `true`.**
 - **At startup Chrome now uses `PROXY_URL` too, instead of connecting from the server's own address.**
 - **The CAPTCHA service's API key, a proxy password written as `host:port:user:password`, cookies sent in an unusual shape, JSON `postData`, misspelled parameters, Turnstile tokens Chrome solves and API key headers no longer reach the log.** If you share old logs, check them first.
 - **A proxy URL must now be one address like `http://host:port`: a list, `direct://` or `host:port:user:password` is refused with a clear error, and Solverr does not start with such a `PROXY_URL`.**

@@ -253,3 +253,16 @@ def request(obj, known):
     """`body` for a request: a parameter not in `known` shows its name only, since a
     misspelled one (`cookie`, `proxyUrl`) carries what the real one would."""
     return body({key: value if key in known else REDACTED for key, value in obj.items()})
+
+
+def response(obj, keep_page):
+    """`body` for a response, with the screenshot cut down to its size, and the page
+    too unless `keep_page` (LOG_HTML): a debug log gets shared, and a page can be
+    one somebody was logged in to."""
+    solution = obj.get("solution")
+    if isinstance(solution, dict):
+        drop = {"screenshot"} if keep_page else {"screenshot", "response"}
+        solution = {k: "<%d characters>" % len(v) if k in drop and isinstance(v, str) else v
+                    for k, v in solution.items()}
+        obj = {**obj, "solution": solution}
+    return body(obj)

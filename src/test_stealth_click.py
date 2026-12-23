@@ -482,6 +482,13 @@ class ReloadingThePage(unittest.TestCase):
         self.solve("POST", world)
         self.assertEqual(len(world.forms), 1)
 
+    def test_the_paid_solver_is_reached_through_the_browser_proxy(self):
+        proxy = {"server": "http://p:1"}
+        with patch.object(stealth_engine.paid_captcha, "client", side_effect=RuntimeError) as client, \
+                self.assertRaises(RuntimeError):
+            asyncio.run(StealthEngine.__new__(StealthEngine)._api_solve(None, None, proxy))
+        self.assertEqual(client.call_args.args[2], proxy)
+
     def test_a_failed_navigation_does_not_quote_the_url_login(self):
         async def fail(_page, _url, **_k):
             raise Exception('Page.goto: Navigation to "https://user:S3CRET@example-site.tld/" is '
@@ -518,10 +525,12 @@ class ReloadingThePage(unittest.TestCase):
         solver.return_value.__aenter__ = AsyncMock()
         solver.return_value.__aexit__ = AsyncMock(return_value=False)
         with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
-                patch.object(StealthEngine, "_api_solve", AsyncMock()), \
+                patch.object(StealthEngine, "_api_solve", AsyncMock()) as paid, \
                 patch.object(stealth_engine, "ClickSolver", solver):
             self.solve("POST", world)
         self.assertEqual((len(world.forms), solver.called), (1, True))
+        # Its calls take the proxy this browser is on.
+        self.assertEqual(paid.call_args.args[2], {"server": "http://p:1"})
 
     def test_a_reload_cut_off_while_its_form_is_out_does_not_reach_the_paid_solver(self):
         world = World(title="Vent litt ...", challenged_for=10 ** 6,

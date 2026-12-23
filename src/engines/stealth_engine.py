@@ -28,6 +28,7 @@ import assembly
 import budget
 import config
 import geo
+import paid_captcha
 import pipeline
 import redact
 import utils
@@ -767,7 +768,7 @@ class StealthEngine(Engine):
                     logging.info("Escalating to paid CAPTCHA API solver (%s)...",
                                  config.captcha_provider())
                     await open_click_page()
-                    await self._api_solve(page, captcha_type)
+                    await self._api_solve(page, captcha_type, ctx.proxy_config)
                     solved = (await self._detect_settled(page))[0] != "challenge"
                     await note_delivery(pipeline.Verdict.NONE if solved
                                     else pipeline.Verdict.CHALLENGE)
@@ -1127,7 +1128,7 @@ class StealthEngine(Engine):
             logging.debug("turnstile token read raced a navigation", exc_info=True)
             return None
 
-    async def _api_solve(self, page, captcha_type) -> None:
+    async def _api_solve(self, page, captcha_type, proxy_config) -> None:
         """Solve via a paid 2captcha-compatible service (2captcha / CapSolver / ...).
 
         Only reached when CAPTCHA_SOLVER + CAPTCHA_API_KEY are set and free
@@ -1136,15 +1137,7 @@ class StealthEngine(Engine):
         the throwaway click page, since preparing this solver also injects init
         scripts that must not outlive the request.
         """
-        try:
-            from twocaptcha.async_solver import AsyncTwoCaptcha
-        except Exception as e:
-            raise Exception("CAPTCHA API solver unavailable (twocaptcha not installed): " + str(e))
-
-        client = AsyncTwoCaptcha(
-            apiKey=config.captcha_api_key(),
-            server=config.captcha_api_server(),
-        )
+        client = paid_captcha.client(config.captcha_api_key(), config.captcha_api_server(), proxy_config)
         async with TwoCaptchaSolver(
             framework=FrameworkType.PLAYWRIGHT,
             page=page,

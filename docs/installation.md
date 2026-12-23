@@ -72,6 +72,10 @@ For the Docker CLI, run `docker build -t solverr .` first and use `solverr` as t
 
 Solverr has no password. Anyone who can reach port 8191 can make it open any website through your connection, and anyone who can reach the passthrough port (if you turn it on) can make it fetch the sites you listed. Keep both ports on your own network: do not forward them from your router or publish them on a server's public address. If something outside your network really needs to reach Solverr, put a reverse proxy with authentication in front of it.
 
+## Keep the config folder
+
+Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there; if it cannot, the log says so. Docker keeps the folder across restarts and `docker compose up -d`. To keep it when you remove the container as well, give it a named volume: `-v solverr-config:/config` on the command line, or the same under `volumes:` in the compose file. You only need this if you create sessions with their own `proxy`.
+
 ## Is it healthy?
 
 The image reports its own health. `docker ps` shows `starting` for the first 90 seconds, then `healthy` once the API answers. The check calls `http://localhost:8191/health`, which answers `{"status": "ok"}`.

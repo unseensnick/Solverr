@@ -132,6 +132,33 @@ class MalformedRequestLogTest(unittest.TestCase):
         self.assertNotIn(SECRET, self.logged(proxy={"url": "http://u:%s@[::1" % SECRET}))
 
 
+class PageInTheLogTest(unittest.TestCase):
+
+    def logged(self, level="DEBUG", **env):
+        res = V1ResponseBase({"status": "ok", "solution": {
+            "url": "https://example-site.tld/", "response": "<p>%s</p>" % SECRET, "screenshot": SECRET}})
+        with patch.dict("os.environ", env), \
+                patch.object(flaresolverr_service, "_controller_v1_handler", return_value=res), \
+                self.assertLogs(level=level) as logs:
+            self.answer = flaresolverr_service.controller_v1_endpoint(V1RequestBase({}))
+        return "\n".join(logs.output)
+
+    def test_a_debug_log_names_the_size_of_the_page_only(self):
+        logged = self.logged(LOG_HTML="false")
+        self.assertNotIn(SECRET, logged)
+        self.assertIn("<%d characters>" % len("<p>%s</p>" % SECRET), logged)
+        self.assertIn(SECRET, self.answer.solution.response)
+
+    def test_log_html_still_writes_the_page(self):
+        logged = self.logged(LOG_HTML="true")
+        self.assertIn("<p>%s</p>" % SECRET, logged)
+
+    def test_nothing_is_prepared_for_a_line_nobody_sees(self):
+        with patch.object(redact, "response") as prepare:
+            self.logged(level="INFO")
+        prepare.assert_not_called()
+
+
 class ResponseLogTest(unittest.TestCase):
 
     def logged(self, **solution):

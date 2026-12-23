@@ -145,11 +145,6 @@ class ProxySpellingTest(unittest.TestCase):
                 create.assert_called_once_with({"url": "http://p:1", "username": login[0],
                                                 "password": login[1]})
 
-    def test_socks4_is_warned_about(self):
-        with self.assertLogs(level="WARNING") as logs:
-            _launch_flags({"url": "socks4://p:1"})
-        self.assertIn("socks5", "".join(logs.output))
-
 
 def _launch_flags(proxy=None):
     """The arguments get_webdriver hands Chrome, with no browser launched."""

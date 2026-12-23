@@ -14,6 +14,7 @@ import undetected_chromedriver as uc
 
 import config
 import geo
+from socks4 import Socks4Relay
 
 FLARESOLVERR_VERSION = None
 PLATFORM_VERSION = None
@@ -235,16 +236,17 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
         options.add_argument('--webrtc-ip-handling-policy=disable_non_proxied_udp')
 
     proxy_extension_dir = None
+    relay = None
     if proxy_config:
         server = proxy_config["server"]
         logging.debug("Using webdriver proxy: %s", server)
         if server.startswith("socks4:"):
-            logging.warning("With a socks4 proxy Chrome looks website names up itself, outside the "
-                            "proxy. Use socks5 to keep the lookups inside it.")
+            relay = Socks4Relay(server, proxy_config.get("username"))
+            server = relay.url
         # Without the switch a late or missing extension sent traffic direct and
         # reported success, where this way it meets the proxy's 407.
         options.add_argument(_proxy_switch(server))
-        if "username" in proxy_config or "password" in proxy_config:
+        if relay is None and ("username" in proxy_config or "password" in proxy_config):
             # The switch cannot carry a login, so an extension supplies it.
             proxy_extension_dir = create_proxy_extension({
                 "url": server, "username": proxy_config.get("username", ""),
@@ -301,12 +303,18 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
 
         if proxy_extension_dir is not None:
             _await_proxy_extension(driver)
+    except BaseException:
+        if relay is not None:
+            relay.close()
+        raise
     finally:
         if proxy_extension_dir is not None:
             try:
                 shutil.rmtree(proxy_extension_dir)
             except Exception:
                 logging.debug("proxy extension cleanup failed", exc_info=True)
+    if relay is not None:
+        _close_with(driver, relay)
 
     # save the patched driver to avoid re-downloads
     if driver_exe_path is None:
@@ -323,6 +331,18 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # driver = webdriver.Chrome(options=options)
 
     return driver
+
+
+def _close_with(driver: WebDriver, relay: Socks4Relay) -> None:
+    quit_browser = driver.quit
+
+    def quit_both():
+        try:
+            quit_browser()
+        finally:
+            relay.close()
+
+    driver.quit = quit_both
 
 
 def _await_proxy_extension(driver: WebDriver) -> None:
