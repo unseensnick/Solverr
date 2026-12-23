@@ -2,6 +2,7 @@ import hashlib
 import logging
 import os
 import threading
+import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -60,11 +61,19 @@ _PROXY_BY_ID_LOCK = threading.Lock()
 # ids and never destroys them evicts its own oldest entries rather than growing
 # the map without limit.
 _PROXY_MEMORY = 1024
+# Every engine's store, so that a session whose browser is open is never the one
+# forgotten: it would seem to have changed its proxy.
+_STORES: "weakref.WeakSet[SessionStore]" = weakref.WeakSet()
+# The proxy of requests on an id nothing is remembered about yet, as
+# [proxy, requests]. The first one decides, also for those that come while its
+# browser starts.
+_ARRIVING: dict = {}
 
 # Which ids had a proxy of their own, kept in a file as well: a restart loses the
 # proxy, and the next request used to go out from the server's own address. A
 # hash of the id and nothing else, so no proxy password is ever written to disk.
 _marks: "Optional[OrderedDict[str, None]]" = None
+_marks_are_kept = True
 _MARKS_KEPT = 10000
 
 # Told apart from "remembered as having no proxy": a session created without one
@@ -124,24 +133,50 @@ def _loaded_marks() -> "OrderedDict[str, None]":
 def _set_mark(session_id: str, marked: bool) -> None:
     """Note whether an id has a proxy of its own. The caller must hold the lock."""
     marks, mark = _loaded_marks(), _mark_of(session_id)
-    if (mark in marks) == marked:
+    if (mark in marks) == marked and _marks_are_kept:
         return
     if marked:
         marks[mark] = None
         while len(marks) > _MARKS_KEPT:
             marks.popitem(last=False)
     else:
-        del marks[mark]
-    path = config.session_marks_file()
-    if path is None:
-        return
+        marks.pop(mark, None)
     try:
-        with open(path + ".new", "w", encoding="ascii") as kept:
-            kept.write("\n".join(marks))
-        os.replace(path + ".new", path)
+        _save_marks()
     except OSError as e:
         logging.warning("Could not note which sessions have a proxy, so after a restart they go out "
                         "without it: %s", type(e).__name__)
+
+
+def _save_marks() -> None:
+    """Write the marks to their file, if there is one. The caller must hold the lock."""
+    global _marks_are_kept
+    path = config.session_marks_file()
+    if path is None:
+        return
+    _marks_are_kept = False
+    with open(path + ".new", "w", encoding="ascii") as kept:
+        kept.write("\n".join(_loaded_marks()))
+    os.replace(path + ".new", path)
+    _marks_are_kept = True
+
+
+def require_kept_marks(proxy: Optional[dict]) -> None:
+    """Refuse a session with a proxy of its own that a restart would lose sight of.
+
+    Its next request would then go out from the server's own address, and by then
+    nothing is left that could tell.
+    """
+    if not proxy or proxy == config.env_proxy():
+        return
+    with _PROXY_BY_ID_LOCK:
+        try:
+            _save_marks()
+        except OSError as e:
+            raise Exception("Solverr cannot write to %s (%s), so after a restart it could not tell that "
+                            "this session has a proxy of its own. Make that folder writable for the "
+                            "user Solverr runs as, or set PROXY_URL instead."
+                            % (os.path.dirname(config.session_marks_file()), type(e).__name__)) from None
 
 
 def _remember_proxy(session_id: str, proxy: Optional[dict]) -> None:
@@ -150,8 +185,11 @@ def _remember_proxy(session_id: str, proxy: Optional[dict]) -> None:
         _set_mark(session_id, bool(proxy) and proxy != config.env_proxy())
         _PROXY_BY_ID.pop(session_id, None)
         _PROXY_BY_ID[session_id] = proxy
-        while len(_PROXY_BY_ID) > _PROXY_MEMORY:
-            _PROXY_BY_ID.popitem(last=False)
+        if len(_PROXY_BY_ID) > _PROXY_MEMORY:
+            idle = [known for known in _PROXY_BY_ID if known != session_id
+                    and not any(store.exists(known) for store in _STORES)]
+            for known in idle[:len(_PROXY_BY_ID) - _PROXY_MEMORY]:
+                del _PROXY_BY_ID[known]
 
 
 def _recall_proxy(session_id: str):
@@ -192,6 +230,28 @@ def proxy_for(session_id: str, proxy: Optional[dict]) -> Optional[dict]:
     return proxy
 
 
+@contextmanager
+def arriving(session_id: str, proxy: Optional[dict]):
+    """The proxy of a request naming this session, the same for all that come at once.
+
+    Two first requests with different proxies otherwise each kept their own, and
+    the second was refused for the session the first one made.
+    """
+    proxy = proxy_for(session_id, proxy)
+    with _PROXY_BY_ID_LOCK:
+        entry = _ARRIVING.setdefault(session_id, [proxy, 0])
+        entry[1] += 1
+        # What is remembered was settled by a create or a request before.
+        settled = _PROXY_BY_ID.get(session_id, entry[0])
+    try:
+        yield settled
+    finally:
+        with _PROXY_BY_ID_LOCK:
+            entry[1] -= 1
+            if not entry[1] and _ARRIVING.get(session_id) is entry:
+                del _ARRIVING[session_id]
+
+
 def _forget_proxy(session_id: str, marked: bool = False) -> None:
     with _PROXY_BY_ID_LOCK:
         _PROXY_BY_ID.pop(session_id, None)
@@ -211,6 +271,8 @@ def destroy(session_id: str, stores) -> bool:
     with creating(session_id, wait=config.stealth_start_timeout()):
         taken = [(store, store.take(session_id)) for store in stores]
         _forget_proxy(session_id)
+        with _PROXY_BY_ID_LOCK:
+            _ARRIVING.pop(session_id, None)
     for store, session in taken:
         if session is not None:
             store.close(session)
@@ -240,6 +302,7 @@ class SessionStore:
         self._teardown_payload = teardown
         self._is_alive = is_alive
         self._lock = threading.Lock()
+        _STORES.add(self)
 
     def create(self, session_id: Optional[str] = None, proxy: Optional[dict] = None,
                claim: bool = False) -> Tuple[Session, bool]:

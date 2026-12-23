@@ -74,7 +74,7 @@ Solverr has no password. Anyone who can reach port 8191 can make it open any web
 
 ## Keep the config folder
 
-Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there; if it cannot, the log says so. Docker keeps the folder across restarts and `docker compose up -d`. To keep it when you remove the container as well, give it a named volume: `-v solverr-config:/config` on the command line, or the same under `volumes:` in the compose file. You only need this if you create sessions with their own `proxy`.
+Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there: if it cannot, `sessions.create` with a `proxy` of its own is refused, and the error names the folder. The compose file keeps the folder in a named volume. If you use `docker run`, or a compose file of your own, add one (`-v solverr-config:/config`): without it the folder is lost when you remove the container. You only need this if you create sessions with their own `proxy`.
 
 ## Is it healthy?
 

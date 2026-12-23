@@ -125,6 +125,9 @@ _RELOAD_ROOM_SECONDS = 8
 
 # How a goto fails when the page it was leaving navigates by itself: the first
 # when the other document lands first, the second when this one is cancelled.
+# Errors that mean no connection was made, so nothing was sent on one.
+_NEVER_CONNECTED = ("NS_ERROR_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_HOST",
+                    "NS_ERROR_PROXY_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_PROXY_HOST")
 _INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
 
 # Only Firefox's own network error page links this stylesheet.
@@ -258,6 +261,8 @@ class StealthContext:
         self.context = None
         self.page = None
         self.user_agent = ""
+        # No request has used it yet, so it holds no open connection to a site.
+        self.is_unused = True
 
     async def start(self):
         # Resolved here, not left to the library: handing it a concrete zone
@@ -500,6 +505,7 @@ class StealthEngine(Engine):
                                   method: str, timeout: float) -> SolveResult:
         page = ctx.page
         started = asyncio.get_running_loop().time()
+        is_first_use, ctx.is_unused = ctx.is_unused, False
 
         disable_media = utils.get_config_disable_media()
         if req.disableMedia is not None:
@@ -515,6 +521,10 @@ class StealthEngine(Engine):
         shown = 0
         # The form's request, while the browser has not shown an answer to it.
         unanswered = None
+        # The form's own request, and why the browser could not even connect.
+        form_request = None
+        no_connection = None
+        crashed = set()
         instrumented = []
 
         async def instrument(target):
@@ -545,14 +555,29 @@ class StealthEngine(Engine):
 
             def follow_form(request):
                 """Note a form on its way: a cleared challenge sends it on by itself."""
-                nonlocal unanswered
+                nonlocal unanswered, form_request
                 try:
                     if request.method == "POST" and request.is_navigation_request() \
                             and request.frame is target.main_frame:
                         unanswered = request
+                        form_request = form_request or request
                         req.post_sent = True
                 except Exception:
                     logging.debug("could not classify a request", exc_info=True)
+
+            def note_failure(request):
+                """Tell a form that never left from one that may have arrived.
+
+                Only for a browser's first request: Firefox sends a form again
+                when a connection it kept open breaks, and reports the last try,
+                "connection refused" for one the site did get.
+                """
+                nonlocal no_connection
+                if is_first_use and request is form_request and request.failure in _NEVER_CONNECTED:
+                    no_connection = request.failure
+
+            def note_crash(_page):
+                crashed.add(target)
 
             def note_shown(frame):
                 """The answer replaced the page. Its headers alone do not: the
@@ -566,7 +591,8 @@ class StealthEngine(Engine):
                     shown += 1
 
             handlers = {"response": remember_main_response, "request": follow_form,
-                        "framenavigated": note_shown}
+                        "framenavigated": note_shown, "requestfailed": note_failure,
+                        "crash": note_crash}
             for event, handler in handlers.items():
                 target.on(event, handler)
             instrumented.append((target, block_handler, handlers))
@@ -643,9 +669,13 @@ class StealthEngine(Engine):
             except TimeoutError:
                 require_an_answer(method, target.url)
             finally:
+                if no_connection:
+                    req.post_sent = False
                 await target.unroute(is_form_page, serve_form)
                 target.remove_listener("requestfailed", give_up)
                 target.remove_listener("download", downloaded)
+            if no_connection:
+                raise Exception(f"Navigation failed: {no_connection}")
 
         async def get(target, address, **wait):
             if await target.goto(address, timeout=0, **wait) is None and "#" in address:
@@ -704,6 +734,14 @@ class StealthEngine(Engine):
             """Whether the page can be asked for again without a second order."""
             return method != "POST" or was_redirected() or not req.post_sent
 
+        async def has_browser():
+            try:
+                await ctx.context.cookies()
+                return True
+            except Exception:
+                logging.debug("the browser is gone", exc_info=True)
+                return False
+
         async def abandon(target):
             """Leave a page that still holds the form, so it cannot send it later.
 
@@ -712,7 +750,9 @@ class StealthEngine(Engine):
             """
             try:
                 async with asyncio.timeout(_LEAVE_SECONDS):
-                    while not target.is_closed():
+                    # A page that crashed, or whose browser did, sends nothing more.
+                    while not target.is_closed() and target not in crashed \
+                            and await has_browser():
                         try:
                             await target.goto("about:blank")
                             break

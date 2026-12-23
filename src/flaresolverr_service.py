@@ -22,7 +22,7 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore, creating, destroy, proxy_for
+from sessions import SessionStore, arriving, creating, destroy, require_kept_marks
 
 SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=utils.quit_driver,
                                 is_alive=utils.is_driver_alive)
@@ -223,6 +223,7 @@ def _create_session(req: V1RequestBase, engine: str) -> V1ResponseBase:
                 "session": req.session
             })
 
+    require_kept_marks(req.proxy)
     if engine == 'stealth':
         if STEALTH_ENGINE is None:
             raise Exception("Stealth engine is not available (STEALTH_ENGINE disabled or dependencies missing).")
@@ -469,6 +470,15 @@ def _engine_plan(req: V1RequestBase) -> list:
 
 
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
+    if not req.session:
+        return _try_engines(req, method)
+    # Settled before the first engine runs. Destroying the session meanwhile
+    # forgets its proxy, and the fallback engine then went out without one.
+    with arriving(req.session, req.proxy) as req.proxy:
+        return _try_engines(req, method)
+
+
+def _try_engines(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     """Solve ``req``, trying each planned engine within one shared budget.
 
     ``maxTimeout`` is how long the caller is willing to wait for an answer, so it
@@ -489,10 +499,6 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     order = _engine_plan(req)
     host = _host_of(req)
 
-    if req.session:
-        # Settled before the first engine runs. Destroying the session meanwhile
-        # forgets its proxy, and the fallback engine then went out without one.
-        req.proxy = proxy_for(req.session, req.proxy)
     # Set by an engine once the site may have acted on this request's form.
     req.post_sent = False
     last_error = None

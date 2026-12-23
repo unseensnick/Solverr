@@ -42,4 +42,11 @@ services:
     # browsers fail to start.
     # tmpfs:
     #   - /tmp:size=1g,mode=1777
+    # Which sessions had a proxy of their own. Without it, a request on one could
+    # go out from the server's own address after the container is replaced.
+    volumes:
+      - config:/config
     restart: unless-stopped
+
+volumes:
+  config:

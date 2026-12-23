@@ -259,6 +259,24 @@ class EngineConformanceTest(unittest.TestCase):
                                   method="POST", postData="a=1")
                 self.assertTrue(harness.request.post_sent)
 
+    def test_a_crashed_page_cannot_send_the_form_it_held(self):
+        for crashed in ("page", "browser"):
+            with self.subTest(crashed=crashed):
+                with self.assertRaises(Exception):
+                    HARNESSES[1].solve(World(title="Access denied", crashed=crashed),
+                                       method="POST", postData="a=1")
+                self.assertFalse(HARNESSES[1].request.post_sent)
+
+    def test_a_post_that_never_got_a_connection_is_reported_as_not_sent(self):
+        # Unless the browser had sent it before its last try was refused.
+        for harness in HARNESSES:
+            for was_written in (False, True):
+                with self.subTest(engine=harness.name, was_written=was_written):
+                    with self.assertRaisesRegex(Exception, "Navigation failed"):
+                        harness.solve(World(unreachable=True, was_written=was_written),
+                                      method="POST", postData="a=1")
+                    self.assertEqual(harness.request.post_sent, was_written)
+
     def test_a_post_redirected_to_a_block_page_is_reported_as_sent(self):
         # The site took the form; only the page it led to is blocked.
         for harness in HARNESSES:

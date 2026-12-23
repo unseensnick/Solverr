@@ -114,11 +114,16 @@ class World:
     rewrites_address: bool = False
     # The browser was sent to a blank page (stealth only).
     left_page: bool = False
+    # The challenged "page" crashed, or its "browser", so it can go nowhere
+    # (stealth only).
+    crashed: str = ""
     # The browser already shows this address, so a `#` in it loads nothing.
     already_there: bool = False
     # The host cannot be reached. Playwright's goto raises for that; Chrome at
     # times shows its own error page instead and lets driver.get return.
     unreachable: bool = False
+    # The browser had already sent the form when its last try was refused.
+    was_written: bool = False
     # The navigation settles without an error, on the browser's own error page.
     error_page: bool = False
     # Each POST form the browser was served, as (address, markup).
@@ -349,21 +354,29 @@ class _DevTools:
             self._world.navigations.append(1)
             self._emit("Page.frameNavigated", frame={"id": "main", "url": self._address})
             self._emit("Network.requestWillBeSent", type="Document", frameId="main",
-                       request={"url": self._world.url, "method": "POST"})
+                       requestId="form", request={"url": self._world.url, "method": "POST"})
+            if self._world.was_written or not self._world.unreachable:
+                self._emit("Network.requestWillBeSentExtraInfo", requestId="form")
+            if self._world.unreachable:
+                self._emit("Network.loadingFailed", type="Document", requestId="form")
+                self._emit("Page.frameNavigated",
+                           frame={"id": "main", "url": "chrome-error://chromewebdata/"})
+                return
             if self._world.redirected:
                 self._emit("Network.requestWillBeSent", type="Document", frameId="main",
+                           requestId="form",
                            request={"url": self._world.final_url, "method": "GET"})
             answer = self._world.final_url or self._world.url
             if not is_form_page(answer) and not self._world.unanswered:
                 self._emit("Network.responseReceived", type="Document", frameId="main")
             if is_form_page(answer):
-                self._emit("Network.loadingFailed", type="Document")
+                self._emit("Network.loadingFailed", type="Document", requestId="form")
             else:
                 self._emit("Page.frameNavigated", frame={"id": "main", "url": answer})
                 if self._world.unanswered:
                     self._world.followed = threading.Event()
                     self._emit("Network.requestWillBeSent", type="Document", frameId="main",
-                               request={"url": answer, "method": "POST"})
+                               requestId="again", request={"url": answer, "method": "POST"})
                     # Its headers are in, but the page is still the old one.
                     self._emit("Network.responseReceived", type="Document", frameId="main")
 
@@ -423,6 +436,8 @@ class _PlaywrightContext:
                 "expires": float(expiry) if expiry is not None else -1}
 
     async def cookies(self, urls=None):
+        if self._page.world.crashed == "browser":
+            raise Exception("BrowserContext.cookies: the pipe is closed")
         # Playwright's own rule: with no url the whole context comes back, every
         # domain it has collected; with urls, only the cookies those urls would
         # be sent. The context outlives a request here, so the difference is the
@@ -465,6 +480,7 @@ class _PlaywrightPage:
         self.main_frame = object()
         self._response_handlers = []
         self._request_handlers = []
+        self._failure_handlers = []
         self._shown_handlers = []
         self._serve_form = None
 
@@ -490,6 +506,8 @@ class _PlaywrightPage:
         return self.closed
 
     async def goto(self, url, **_k):
+        if url == "about:blank" and self.world.crashed:
+            raise Exception("Page.goto: Page crashed")
         if url == "about:blank":
             self.world.already_there = False
             self.world.left_page = True
@@ -511,7 +529,11 @@ class _PlaywrightPage:
                 self.world.final_url = None
         if self.world.unreachable:
             if is_form_page(url):
-                return  # the form page loads; it is the submit after it that fails
+                # The form page loads; it is the submit after it that fails.
+                sent = _Request(self, failure="NS_ERROR_CONNECTION_REFUSED")
+                for handler in self._request_handlers + self._failure_handlers:
+                    handler(sent)
+                return
             raise Exception("Page.goto: NS_ERROR_UNKNOWN_HOST")
         for handler in self._response_handlers:
             handler(_Response(self))
@@ -578,10 +600,15 @@ class _PlaywrightPage:
         self.world.unrouted = True
 
     def on(self, event, handler):
+        vars(handler)  # the library keeps its own note on it, so a builtin fails
         if event == "response":
             self._response_handlers.append(handler)
         elif event == "request":
             self._request_handlers.append(handler)
+        elif event == "crash" and self.world.crashed == "page":
+            handler(self)
+        elif event == "requestfailed":
+            self._failure_handlers.append(handler)
         elif event == "framenavigated":
             self._shown_handlers.append(handler)
 
@@ -632,7 +659,8 @@ class _RouteRequest:
 
 
 class _Request:
-    def __init__(self, page, navigation=True):
+    def __init__(self, page, navigation=True, failure=None):
+        self.failure = failure
         self.headers = {"user-agent": page.world.user_agent}
         self.frame = page.main_frame
         # The last document of a POST solve, unless a redirect turned it into a GET.
@@ -659,6 +687,8 @@ class _StealthCtx:
         self.page = _PlaywrightPage(world)
         self.context = self.page.context
         self.user_agent = world.user_agent
+        # A form can only be sent twice on a connection from an earlier request.
+        self.is_unused = not world.was_written
         self.lock = asyncio.Lock()
 
 

@@ -13,7 +13,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Fixes
 
-- **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.**
+- **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.** When the browser could not connect at all, the other engine is still tried.
 - **A challenged `request.post` in a stealth session can no longer reach the site late, after the other engine has already sent it.**
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
@@ -43,6 +43,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **On the stealth engine, a page that starts a download by itself is returned as that page, not as the downloaded PDF or with the download's headers.**
 - **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
 - **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password.
+- **`sessions.create` with its own `proxy` is now refused when Solverr cannot write to `/config`, because after a restart that session would go out from the server's own address; the compose file now keeps `/config` in a named volume.**
 - **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.
 - **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
 - **A `debug` log no longer contains screenshots, nor whole pages unless `LOG_HTML` is `true`.**

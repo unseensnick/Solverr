@@ -703,6 +703,11 @@ class _FormPost:
         self._ids = itertools.count(1)
         self._frame = None
         self._method = None
+        # The form's own request, the one it failed as, and every request whose
+        # headers Chrome has put on a connection.
+        self._form_request = None
+        self._failed = None
+        self._written = set()
         # The browser has sent the form and does not show an answer yet.
         self.is_unanswered = False
         # How many pages have been shown.
@@ -782,17 +787,29 @@ class _FormPost:
     def _follow(self, event):
         """Keep up with the page's own requests, the form on its way included."""
         name, params = event.get("method"), event.get("params")
-        if name == "Page.frameNavigated":
+        if name == "Network.requestWillBeSentExtraInfo":
+            self._written.add(params["requestId"])
+        elif name == "Network.loadingFailed":
+            self._failed = params["requestId"]
+        elif name == "Page.frameNavigated":
             # Not the headers, which arrive while the challenge is still shown.
             if params["frame"]["id"] == self._frame and not is_form_page(params["frame"]["url"]):
                 self.is_unanswered = False
                 self.shown += 1
+                if self._form_request is not None and self._failed == self._form_request \
+                        and self._failed not in self._written:
+                    # Its error page is up and Chrome never had a connection to
+                    # write it to. The error alone does not say that: Chrome sends
+                    # a form again when a connection breaks, and reports the last
+                    # try, "connection refused" for one the site did get.
+                    self._req.post_sent = False
         elif name == "Network.requestWillBeSent" and params.get("type") == "Document" \
                 and params.get("frameId") == self._frame \
                 and not is_form_page(params["request"]["url"]):
             self._method = params["request"]["method"]
             self.is_unanswered = self._method == "POST"
             if self.is_unanswered:
+                self._form_request = self._form_request or params["requestId"]
                 self._req.post_sent = True
 
     def _keep_following(self):

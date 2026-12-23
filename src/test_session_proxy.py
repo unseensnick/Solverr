@@ -155,6 +155,30 @@ class SessionProxy(unittest.TestCase):
 
         self.assertEqual(builder.proxies, [None, None])
 
+    def test_a_session_that_is_open_is_never_forgotten(self):
+        store = store_with(_Builder())
+        store.create("open", None)
+        with patch.object(sessions, "_PROXY_MEMORY", 1):
+            store.create("newer", None)
+            store.create("newest", None)
+        self.assertIsNone(sessions.proxy_for("open", PROXY))
+
+    def test_first_requests_that_come_together_share_one_proxy(self):
+        other = {"url": "http://someone-elses:1"}
+        with sessions.arriving("s", PROXY) as first, sessions.arriving("s", other) as second:
+            self.assertEqual((first, second), (PROXY, PROXY))
+        with sessions.arriving("s", other) as later:
+            self.assertEqual(later, other)
+
+    def test_a_destroyed_session_does_not_pass_its_proxy_to_the_next(self):
+        other = {"url": "http://someone-elses:1"}
+        store = store_with(_Builder())
+        with sessions.arriving("s", PROXY):
+            store.create("s", PROXY)
+            store.destroy("s")
+            with sessions.arriving("s", other) as fresh:
+                self.assertEqual(fresh, other)
+
     def test_destroying_a_session_forgets_its_proxy(self):
         builder = _Builder()
         store = store_with(builder)
@@ -280,7 +304,7 @@ class AfterARestart(unittest.TestCase):
     @staticmethod
     def restart():
         sessions._PROXY_BY_ID.clear()
-        sessions._marks = None
+        sessions._marks, sessions._marks_are_kept = None, True
 
     def test_a_session_that_had_a_proxy_is_refused_instead_of_going_direct(self):
         self.store.create("s", PROXY)
@@ -314,6 +338,7 @@ class AfterARestart(unittest.TestCase):
 
     def test_a_session_pushed_out_of_memory_is_refused_too(self):
         self.store.create("s", PROXY)
+        self.store.close(self.store.take("s"))
         with patch.object(sessions, "_PROXY_MEMORY", 1):
             self.store.create("other", None)
         with self.assertRaises(Exception):
@@ -363,10 +388,31 @@ class AfterARestart(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "doesn't exist"):
             flaresolverr_service._cmd_sessions_destroy(V1RequestBase({"cmd": "sessions.destroy"}))
 
-    def test_an_unwritable_folder_does_not_stop_a_session(self):
+    def test_a_session_whose_proxy_cannot_be_noted_is_not_created(self):
+        self.file = os.path.join(self.file, "missing", "sessions")
+        store = SessionStore(self.builder, teardown=None)
+        asked = [("own", PROXY), ("none", None)]
+        with patch.object(flaresolverr_service, "SESSIONS_STORAGE", store):
+            with self.assertRaisesRegex(Exception, "cannot write"):
+                flaresolverr_service._create_session(V1RequestBase(
+                    {"session": asked[0][0], "proxy": asked[0][1]}), "chrome")
+            flaresolverr_service._create_session(V1RequestBase({"session": asked[1][0]}), "chrome")
+        self.assertEqual(self.builder.proxies, [None])
+
+    def test_a_note_that_failed_is_written_with_the_next(self):
+        good, self.file = self.file, os.path.join(self.file, "missing", "sessions")
+        with self.assertLogs(level="WARNING"):
+            self.store.create("s", PROXY)
+        self.file = good
+        self.store.create("other", None)
+        self.restart()
+        with self.assertRaises(Exception):
+            sessions.proxy_for("s", None)
+
+    def test_an_unwritable_folder_does_not_stop_a_request(self):
         self.file = os.path.join(self.file, "missing", "sessions")
         with self.assertLogs(level="WARNING"):
-            _session, fresh = self.store.create("s", PROXY)
+            _session, fresh = self.store.get("s", proxy=PROXY)
         self.assertTrue(fresh)
 
 
