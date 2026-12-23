@@ -15,7 +15,8 @@ if ! command -v jq >/dev/null 2>&1; then
   deny "jq is required for file protection hooks but is not installed."
 fi
 
-. "$(dirname "${BASH_SOURCE[0]}")/edit-input.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/edit-input.sh" ||
+  deny "edit-input.sh is missing, so the edited files cannot be read."
 INPUT=$(cat)
 
 while IFS= read -r FILE_PATH; do

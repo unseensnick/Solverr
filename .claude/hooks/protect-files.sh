@@ -23,7 +23,8 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 INPUT=$(cat)
-. "$(dirname "${BASH_SOURCE[0]}")/edit-input.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/edit-input.sh" ||
+  emit deny "edit-input.sh is missing, so the edited files cannot be read."
 
 # The table is shared with block-dangerous-commands.sh, which applies its shell rows to shell writes;
 # a missing table fails closed rather than protecting nothing.
