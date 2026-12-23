@@ -8,6 +8,10 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 - **An image you build yourself starts again with Debian's current Chromium.**
 
+### Other
+
+- The image runs Python 3.15.
+
 ## [1.9.2]
 
 ### Fixes
