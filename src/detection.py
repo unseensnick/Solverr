@@ -59,6 +59,9 @@ INTERSTITIAL_SELECTORS = [
     # Cloudflare
     '#challenge-form', '#challenge-stage', '#cf-challenge-running', '#cf-please-wait',
     '#challenge-spinner',
+    # The one the 2026 page still carries. An embedded widget and a solved page
+    # load other scripts from the same directory, never this one.
+    'script[src*="/orchestrate/chl_page/"]',
     # DDoS-GUARD
     '#trk_jschal_js',
 ]

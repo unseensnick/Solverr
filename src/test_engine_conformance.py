@@ -90,8 +90,9 @@ class EngineConformanceTest(unittest.TestCase):
         # Never "ok" with the browser's own error page as the response.
         for harness in HARNESSES:
             with self.subTest(engine=harness.name):
-                with self.assertRaises(Exception):
-                    harness.solve(World(unreachable=True))
+                for method in ("GET", "POST"):
+                    with self.subTest(method=method), self.assertRaises(Exception):
+                        harness.solve(World(unreachable=True), method=method, postData="a=b")
 
     def test_an_ordinary_solve_reports_200(self):
         for name, result, _ in self.each():

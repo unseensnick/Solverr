@@ -16,7 +16,7 @@ You need [uv](https://docs.astral.sh/uv/) and Git. Solverr does not use a system
 git clone https://github.com/unseensnick/Solverr.git
 cd Solverr
 git config core.hooksPath .githooks
-uv venv --python 3.14
+uv venv --python 3.15
 uv pip install -r requirements.txt -r test-requirements.txt
 ```
 

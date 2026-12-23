@@ -9,13 +9,23 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
 - **The stealth engine now needs a proxy that accepts connections to an IP address; with one that does not, set `BROWSER_GEO` and use Chrome.**
 
+### Other
+
+- The stealth engine's browser is updated from invisible-playwright 0.7.2 to 0.64.1.
+
+## [1.9.3]
+
 ### Fixes
 
+- **The stealth engine now reloads a Cloudflare challenge that has not cleared after 12 seconds, instead of waiting out the whole `maxTimeout`.** It needs at least 8 seconds left to do so.
+- **A POST through the stealth engine now waits for a slow site instead of returning a blank form as a success.**
+- **A POST through the stealth engine now fails when the site cannot be reached, instead of returning the browser's error page as a success.**
 - **An image you build yourself starts again with Debian's current Chromium.**
 
 ### Other
 
-- The stealth engine's browser is updated from invisible-playwright 0.7.2 to 0.64.1.
+- The image runs Python 3.15.
+- Selenium, bottle, certifi, packaging, prometheus-client, websockets and xvfbwrapper are updated.
 
 ## [1.9.2]
 

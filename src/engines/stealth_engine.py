@@ -21,6 +21,7 @@ from typing import List, Optional, Tuple
 
 from invisible_playwright._pw.async_api import Page as VendoredPage
 from invisible_playwright.async_api import InvisiblePlaywright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright_captcha import CaptchaType, ClickSolver, FrameworkType, TwoCaptchaSolver
 
 import assembly
@@ -93,6 +94,20 @@ _POLL_SECONDS = 1.5
 # single clear reading does not mean the challenge is over. Look again after
 # this long before believing it.
 _CHALLENGE_CONFIRM_SECONDS = 1.0
+
+# How long a full-page challenge gets before the page is loaded again. Some are
+# served with a checkbox no press can tick, and a fresh load usually clears
+# (measured 2026-12-23: about 1 in 12 stuck, 4 of 5 of those cleared on reload).
+# Ordinary solves took up to 12 seconds, launch included, and a later start would
+# not fit the share a 60 second request gives each engine. Doubled after each
+# reload, so a site that is merely slow is not cut off at the same point every time.
+_STUCK_SECONDS = 12
+# What has to be left of the budget for a reload to be worth starting.
+_RELOAD_ROOM_SECONDS = 8
+
+# How a goto fails when the page it was leaving navigates by itself: the first
+# when the other document lands first, the second when this one is cancelled.
+_INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
 
 # playwright-captcha logs each failed click attempt at ERROR, which is expected
 # and harmless for non-interactive interstitials (no checkbox to click). We handle
@@ -453,19 +468,48 @@ class StealthEngine(Engine):
             target.on("response", remember_main_response)
             instrumented.append((target, block_handler, remember_main_response))
 
-        async def navigate(target):
+        async def navigate(target, wait_until="domcontentloaded"):
             # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
                 await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
                                   wait_until="domcontentloaded", timeout=0)
-                try:  # wait for the auto-submit to navigate to the POST target
+                # The form page is a loaded document too, so a load state alone is
+                # met before the submit has gone anywhere and a slow answer left
+                # the form itself to be returned as the page.
+                await target.wait_for_url(lambda url: not url.startswith("data:"),
+                                          wait_until="commit", timeout=0)
+                try:
                     await target.wait_for_load_state("domcontentloaded", timeout=_NETWORKIDLE_MS)
-                except Exception:
+                except PlaywrightTimeoutError:
                     logging.debug("post-submit load wait timed out")
             else:
-                await target.goto(req.url, wait_until="domcontentloaded", timeout=0)
+                await target.goto(req.url, wait_until=wait_until, timeout=0)
+
+        async def reload(deadline):
+            """Load the challenged page again, giving up quietly at the deadline."""
+            async def load():
+                try:
+                    # "commit", because a challenge page was measured holding
+                    # domcontentloaded back for as long as it stayed unsolved.
+                    await navigate(page, wait_until="commit")
+                except Exception as e:
+                    # The old page cleared just as it was being replaced.
+                    if not any(sign in str(e) for sign in _INTERRUPTED):
+                        raise
+                # A document with nothing in it yet reads as a cleared challenge.
+                while not await self._is_interstitial(page):
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=_ELEMENT_READ_MS)
+                        return
+                    except PlaywrightTimeoutError:
+                        logging.debug("the reloaded page is not ready yet")
+
+            try:
+                await asyncio.wait_for(load(), deadline - asyncio.get_running_loop().time())
+            except TimeoutError:
+                logging.debug("the reload did not answer before the deadline")
 
         click = None
 
@@ -544,7 +588,7 @@ class StealthEngine(Engine):
                 # clears itself, and a widget is clicked by coordinate, so neither
                 # needs the solver's init scripts. Only the paid escalation below
                 # does, and it moves to the throwaway page for them.
-                solved = await self._wait_until_cleared(page, deadline)
+                solved = await self._wait_until_cleared(page, deadline, reload)
 
                 # Escalate to the paid CAPTCHA API only if configured and still
                 # stuck. The budget for it was kept back above.
@@ -704,22 +748,26 @@ class StealthEngine(Engine):
                             str(e).split("\nCall log:")[0].strip())
         return None
 
-    async def _wait_until_cleared(self, page, deadline) -> bool:
+    async def _wait_until_cleared(self, page, deadline, reload=None) -> bool:
         """Wait for the Cloudflare challenge to clear, up to ``deadline``.
 
         Non-interactive interstitials solve themselves after a few seconds of JS,
         so for those this just polls for the challenge to disappear. An interactive
         Turnstile needs a click, so its checkbox is clicked and re-clicked while it
-        stays unsolved. The paid escalation does not come through here: it runs
-        playwright-captcha on its own throwaway page.
+        stays unsolved. A full-page challenge that does neither is loaded again
+        through ``reload``, which takes the deadline. The paid escalation does not
+        come through here: it runs playwright-captcha on its own throwaway page.
         """
         loop = asyncio.get_running_loop()
         last_click = 0.0
+        patience = _STUCK_SECONDS
+        reload_at = loop.time() + patience
         while True:
             # Both readings, every pass. A checkbox Cloudflare injects after the
             # first look used to go unclicked for the whole wait, because whether
             # there was one to click was decided once, before this loop began.
             kind, has_widget = await self._detect_settled(page)
+            token = None
             if kind == "denied":
                 raise Exception(pipeline.BLOCKED_MESSAGE)
             if kind == "challenge":
@@ -740,6 +788,14 @@ class StealthEngine(Engine):
                     if not token and loop.time() - last_click >= _CLICK_COOLDOWN_SECONDS:
                         if await self._click_turnstile(page):
                             last_click = loop.time()
+                if (reload is not None and not token and loop.time() >= reload_at
+                        and deadline - loop.time() >= _RELOAD_ROOM_SECONDS
+                        and await self._is_interstitial(page)):
+                    logging.info("The challenge is not clearing. Loading the page again...")
+                    await reload(deadline)
+                    last_click = 0.0
+                    patience *= 2
+                    reload_at = loop.time() + patience
             elif await self._challenge_stays_gone(page):
                 return True
 
