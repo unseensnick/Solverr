@@ -494,7 +494,14 @@ class StealthEngine(Engine):
                 try:
                     # "commit", because a challenge page was measured holding
                     # domcontentloaded back for as long as it stayed unsolved.
-                    await navigate(page, wait_until="commit")
+                    if method == "POST" and main_response is not None \
+                            and main_response.request.method != "POST":
+                        # The site took the form and sent the browser on, so only
+                        # the page it led to is stuck. Submitting again would
+                        # place the same order twice.
+                        await page.goto(page.url, wait_until="commit", timeout=0)
+                    else:
+                        await navigate(page, wait_until="commit")
                 except Exception as e:
                     # The old page cleared just as it was being replaced.
                     if not any(sign in str(e) for sign in _INTERRUPTED):

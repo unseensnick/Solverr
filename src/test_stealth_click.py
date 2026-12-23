@@ -400,6 +400,24 @@ class ReloadingThePage(unittest.TestCase):
                 self.assertEqual(world.left_form, len(world.navigations) if method == "POST" else 0)
                 self.assertIn("Challenge still present", message)
 
+    def test_a_form_the_site_already_accepted_is_not_sent_again(self):
+        # The POST was answered with a redirect, and only the page it led to is
+        # challenged. The last document was asked for with a GET.
+        loaded = []
+        real = engine_fakes._PlaywrightPage.goto
+
+        async def goto(page, url, **kwargs):
+            loaded.append(url)
+            await real(page, url, **kwargs)
+
+        self.solve(method="POST", goto=goto)
+        self.assertEqual([u.startswith("data:") for u in loaded[:2]], [True, True])
+        loaded.clear()
+        with patch.object(engine_fakes._Request, "method", "GET"):
+            self.solve(method="POST", goto=goto)
+        self.assertGreater(len(loaded), 1)
+        self.assertEqual({u.startswith("data:") for u in loaded[1:]}, {False})
+
     def test_a_challenge_that_clears_during_the_reload_is_not_an_error(self):
         real = engine_fakes._PlaywrightPage.goto
         for error in ('Navigation to "x" is interrupted by another navigation to "x"',

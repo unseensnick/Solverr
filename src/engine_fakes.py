@@ -457,6 +457,9 @@ class _RouteRequest:
 
 
 class _Request:
+    # The last document of a POST solve, unless a redirect turned it into a GET.
+    method = "POST"
+
     def __init__(self, page, navigation=True):
         self.headers = {"user-agent": page.world.user_agent}
         self._navigation = navigation
