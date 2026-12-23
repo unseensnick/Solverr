@@ -109,6 +109,9 @@ class World:
     no_page: bool = False
     # Headers of a later navigation that never becomes the page (stealth only).
     unshown_headers: dict = None
+    # A script on the page then changes the address without loading anything
+    # (stealth only: Chrome reports that as an event of its own).
+    rewrites_address: bool = False
     # The browser was sent to a blank page (stealth only).
     left_page: bool = False
     # The browser already shows this address, so a `#` in it loads nothing.
@@ -280,13 +283,15 @@ class _SeleniumDriver:
         # The shape Chrome actually writes: a JSON string per entry, wrapping a
         # CDP message. An earlier Document response is included on purpose, so a
         # reader that takes the first one instead of the last is caught.
-        def entry(url, headers, frame="page"):
+        document = str(len(self._world.navigations))
+
+        def entry(url, headers, frame="page", document="earlier"):
             return {"message": json.dumps({"message": {
                 "method": "Network.responseReceived",
-                "params": {"type": "Document", "frameId": frame,
+                "params": {"type": "Document", "frameId": frame, "loaderId": document,
                            "response": {"url": url, "headers": headers}}}})}
         return [entry("https://example-site.tld/challenge", {"cf-mitigated": "challenge"}),
-                entry(self._world.url, self._world.response_headers),
+                entry(self._world.url, self._world.response_headers, document=document),
                 # An iframe is a Document too, and a cleared Cloudflare page
                 # leaves one behind, after the page's own response.
                 entry("https://challenges.cloudflare.com/turnstile",
@@ -520,13 +525,18 @@ class _PlaywrightPage:
         if self.world.unanswered:
             for follow in self._request_handlers:
                 follow(_Request(self))
-            # Its headers are in, but the page is still the old one.
-            for handler in self._response_handlers:
-                handler(_Response(self))
+            if not self.world.rewrites_address:
+                # Its headers are in, but the page is still the old one.
+                for handler in self._response_handlers:
+                    handler(_Response(self))
         if self.world.unshown_headers:
             # A script on the page starts a download, or asks for a 204.
             for handler in self._response_handlers:
-                handler(_Response(self, headers=self.world.unshown_headers))
+                handler(_Response(self, headers=self.world.unshown_headers,
+                                  url="https://example-site.tld/download"))
+        if self.world.rewrites_address:
+            for shown in self._shown_handlers:
+                shown(self.main_frame)
 
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its own page for the target."""
@@ -636,10 +646,10 @@ class _Request:
 class _Response:
     """A response the page saw: the main-frame navigation, or a subresource."""
 
-    def __init__(self, page, frame=None, navigation=True, headers=None):
+    def __init__(self, page, frame=None, navigation=True, headers=None, url=None):
         self.request = _Request(page, navigation)
         self.frame = page.main_frame if frame is None else frame
-        self.url = page.url
+        self.url = url or page.url
         self.headers = dict(page.world.response_headers if headers is None else headers)
 
 

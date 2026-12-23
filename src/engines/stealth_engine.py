@@ -12,11 +12,12 @@ import base64
 import importlib
 import logging
 import math
+import os
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import timedelta
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 from typing import List, Optional, Tuple
 
 from invisible_playwright._pw.async_api import Page as VendoredPage
@@ -322,6 +323,21 @@ class StealthContext:
                 logging.debug("stealth browser teardown failed", exc_info=True)
 
 
+def _make_graphics_folder() -> None:
+    """Create the folder Firefox's graphics library keeps its shared memory in.
+
+    Each browser creates it when it is missing, and crashes when another one got
+    there first: measured as two of the three started at once in a new container.
+    The browser library drops XDG_RUNTIME_DIR, which would name another folder.
+    """
+    if not hasattr(os, "getuid"):
+        return
+    try:
+        os.makedirs(f"/tmp/xdg-runtime-mesa-{os.getuid()}", mode=0o700, exist_ok=True)
+    except OSError:
+        logging.warning("Could not create the stealth browser's graphics folder", exc_info=True)
+
+
 class StealthEngine(Engine):
     name = "stealth"
     # Clicks the checkbox by coordinate, so it needs no tab count to reach one.
@@ -336,6 +352,7 @@ class StealthEngine(Engine):
         # A session's browser is launched from inside SessionStore.get, which
         # fixes the signature, so the share reaches _start_context this way.
         self._launch_budget = threading.local()
+        _make_graphics_folder()
 
     # ---- session registry (controller-facing) -------------------------------
     #
@@ -541,7 +558,10 @@ class StealthEngine(Engine):
                 """The answer replaced the page. Its headers alone do not: the
                 challenge is still what a look at the page finds."""
                 nonlocal main_response, shown, unanswered
-                if frame is target.main_frame and not is_form_page(target.url):
+                # The event also comes when a script only rewrites the address,
+                # so it has to match a response that was not shown yet.
+                if frame is target.main_frame and arrived is not main_response \
+                        and urldefrag(target.url).url == urldefrag(arrived.url).url:
                     main_response, unanswered = arrived, None
                     shown += 1
 

@@ -64,31 +64,25 @@ class DrainedOnEveryRequest(unittest.TestCase):
 
 class HeadersOfThePage(unittest.TestCase):
 
-    def headers(self, *responses, url):
+    def headers(self, *responses, shown="1"):
         entries = [{"message": json.dumps({"message": {
             "method": "Network.responseReceived",
-            "params": {"type": "Document", "frameId": frame,
-                       "response": {"url": at, "headers": {"from": name}}}}})}
-            for frame, at, name in responses]
-        driver = SimpleNamespace(get_log=lambda _kind: entries, current_window_handle="page")
+            "params": {"type": "Document", "frameId": frame, "loaderId": document,
+                       "response": {"headers": {"from": name}}}}})}
+            for frame, document, name in responses]
+        driver = SimpleNamespace(
+            get_log=lambda _kind: entries, current_window_handle="page",
+            execute_cdp_cmd=lambda *_a: {"frameTree": {"frame": {"loaderId": shown}}})
         with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
-            return chrome_engine._response_headers(driver, url)
-
-    def test_an_iframe_never_answers_for_a_page_that_renamed_itself(self):
-        # history.pushState changes the address without another response.
-        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
-                                      ("frame", "https://a.tld/frame", "iframe"),
-                                      url="https://a.tld/renamed"), {"from": "page"})
+            return chrome_engine._response_headers(driver)
 
     def test_a_later_download_does_not_answer_for_the_page(self):
-        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
-                                      ("page", "https://a.tld/file.zip", "download"),
-                                      url="https://a.tld/#part"), {"from": "page"})
+        self.assertEqual(self.headers(("page", "1", "page"), ("page", "2", "download")),
+                         {"from": "page"})
 
-    def test_an_iframe_of_the_same_address_does_not_either(self):
-        self.assertEqual(self.headers(("page", "https://a.tld/", "page"),
-                                      ("frame", "https://a.tld/", "iframe"),
-                                      url="https://a.tld/"), {"from": "page"})
+    def test_an_iframe_does_not_either_when_the_document_is_unknown(self):
+        self.assertEqual(self.headers(("page", "1", "page"), ("frame", "2", "iframe"), shown=None),
+                         {"from": "page"})
 
 
 if __name__ == "__main__":

@@ -122,10 +122,20 @@ class EngineConformanceTest(unittest.TestCase):
                 self.assertEqual(len(world.navigations), 1)
 
     def test_a_download_a_page_starts_does_not_lend_it_its_headers(self):
-        world = World(unshown_headers={"content-type": "application/pdf"})
-        with patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
-            result = HARNESSES[1].solve(world)
-        self.assertEqual((result.content_type, result.headers), (None, world.response_headers))
+        for rewrites_address in (False, True):
+            with self.subTest(rewrites_address=rewrites_address), \
+                    patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
+                world = World(unshown_headers={"content-type": "application/pdf"},
+                              rewrites_address=rewrites_address)
+                result = HARNESSES[1].solve(world)
+                self.assertEqual((result.content_type, result.headers),
+                                 (None, world.response_headers))
+
+    def test_a_rewritten_address_is_not_the_answer_to_a_post(self):
+        with self.assertRaises(Exception):
+            HARNESSES[1].solve(World(title="Access denied", unanswered=True, rewrites_address=True),
+                               method="POST", postData="a=1")
+        self.assertTrue(HARNESSES[1].request.post_sent)
 
     def test_a_challenge_is_left_before_another_engine_sends_the_form(self):
         # Cleared later, it would pass its own copy on. Chrome closes the browser.

@@ -364,7 +364,7 @@ class ChromeEngine(Engine):
             assembly.Read.URL: lambda: driver.current_url,
             assembly.Read.USER_AGENT: lambda: utils.get_user_agent(driver),
             assembly.Read.TOKEN: lambda: turnstile_token,
-            assembly.Read.HEADERS: lambda: _response_headers(driver, driver.current_url),
+            assembly.Read.HEADERS: lambda: _response_headers(driver),
             assembly.Read.WAIT: lambda: time.sleep(req.waitInSeconds),
             assembly.Read.CHECK: check,
             assembly.Read.BODY: lambda: (driver.page_source, None),
@@ -448,7 +448,7 @@ def _settle(driver: WebDriver, deadline: float) -> None:
     logging.debug("page still moving after the settle cap")
 
 
-def _response_headers(driver: WebDriver, page_url: str) -> dict:
+def _response_headers(driver: WebDriver) -> dict:
     """The returned page's response headers, or {} when the feature is off.
 
     Selenium has no API for these, so the browser is asked at launch to log
@@ -458,8 +458,9 @@ def _response_headers(driver: WebDriver, page_url: str) -> dict:
     handle. The stealth engine reports its main-frame navigation response for the
     same reason.
 
-    Of those, the one for the URL the caller is getting back, or else the last: a
-    page can change its address by script without another response.
+    Of those, the one that became the document being shown, or else the last. Not
+    the one with the page's address: a script can change that, and a download the
+    page starts is a main-frame document in the log as well.
     """
     if not config.response_headers():
         return {}
@@ -467,7 +468,7 @@ def _response_headers(driver: WebDriver, page_url: str) -> dict:
     if entries is None:
         return {}
 
-    page, last = {}, {}
+    page, last, shown = {}, {}, _document_id(driver)
     main_frame = driver.current_window_handle
     for entry in entries:
         try:
@@ -482,22 +483,18 @@ def _response_headers(driver: WebDriver, page_url: str) -> dict:
             if not headers:
                 continue
             last = headers
-            if _same_document(response.get('url'), page_url):
+            if shown is not None and params.get('loaderId') == shown:
                 page = headers
         except Exception:
             logging.debug("could not read a performance log entry", exc_info=True)
     return page or last
 
 
-def _same_document(logged_url, page_url: str) -> bool:
-    """Whether a logged response URL is the document the caller is getting.
-
-    Compared without the fragment, which is never sent to the server and so
-    never appears on the response, but does appear on driver.current_url.
-    """
-    if not logged_url or not page_url:
+def _same_document(shown_url, page_url: str) -> bool:
+    """Whether two addresses name one document, which a fragment does not change."""
+    if not shown_url or not page_url:
         return False
-    return logged_url.split('#', 1)[0] == page_url.split('#', 1)[0]
+    return shown_url.split('#', 1)[0] == page_url.split('#', 1)[0]
 
 
 def _drain_performance_log(driver: WebDriver):

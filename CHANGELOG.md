@@ -50,6 +50,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **The CAPTCHA service's API key, a proxy password written as `host:port:user:password`, cookies sent in an unusual shape, JSON `postData`, misspelled parameters, Turnstile tokens Chrome solves and API key headers no longer reach the log.** If you share old logs, check them first.
 - **A proxy URL must now be one address like `http://host:port`: a list, `direct://` or `host:port:user:password` is refused with a clear error, and Solverr does not start with such a `PROXY_URL`.**
 - **On Chrome a proxy with a login may now have that login in its URL, or leave out `http://`, as it already could on the stealth engine.**
+- **The stealth engine's browser no longer crashes when several requests start at once right after the container starts.**
 - **A cookie that expires more than 400 days ahead no longer fails the request on the stealth engine.**
 
 ### Other
