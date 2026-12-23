@@ -1,0 +1,13 @@
+{
+  "name": "Codex apply_patch adding a credential asks",
+  "stdin": {
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Update File: src/config.py\n@@\n-a\n+password = \"correct-horse\"\n*** End Patch\n"
+    }
+  },
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "\"permissionDecision\":\"ask\""
+  ]
+}
