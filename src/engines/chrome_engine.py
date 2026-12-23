@@ -115,12 +115,9 @@ class ChromeEngine(Engine):
         # seconds, and they used to be spent outside the budget entirely.
         started = time.monotonic()
         driver = None
-        # get() hands the session over already marked in use, so nothing can quit
-        # the browser under this request. Released in the finally below, which
+        # The session this request holds, given back in the finally below, which
         # runs in this thread and so survives func_timeout stopping the worker.
-        in_use = None
-        # The session lock this request holds, released in the finally below.
-        locked = None
+        session = None
         # The proxy this browser actually exits through. For a session that is
         # the proxy it was built with, not the one on this request: the /v1
         # contract ignores a request proxy when a session is named, so taking it
@@ -131,18 +128,13 @@ class ChromeEngine(Engine):
             if req.session:
                 session_id = req.session
                 ttl = timedelta(minutes=req.session_ttl_minutes) if req.session_ttl_minutes else None
-                session, fresh = self._sessions.get(session_id, ttl, req.proxy)
-                in_use = session
+                # One request at a time on a session's browser.
+                session, fresh = self._sessions.borrow(
+                    session_id, ttl, req.proxy, lambda: budget.remaining_share(started, timeout))
                 browser_proxy = session.proxy
                 # For the engine that may take over: by then the session can have
                 # been destroyed, and its proxy forgotten.
                 req.proxy = session.proxy
-                # One request at a time on this browser. Waiting counts against
-                # the share, like the launch does, so a queue cannot push the
-                # request past the budget the caller asked for.
-                if not session.lock.acquire(timeout=budget.remaining_share(started, timeout)):
-                    raise Exception("Timed out waiting for session '%s' to be free." % session_id)
-                locked = session.lock
 
                 if fresh:
                     logging.debug(f"new session created to perform the request (session_id={session_id})")
@@ -173,8 +165,8 @@ class ChromeEngine(Engine):
             # requests on one browser, which is what the lock exists to stop, so
             # the browser goes instead: the next request on this id builds a
             # fresh one, on the same proxy. Sessionless drivers are quit below.
-            if req.session:
-                self._sessions.discard(req.session)
+            if session is not None:
+                self._sessions.discard(session)
             raise Exception(f'Error solving the challenge. Timeout after {timeout} seconds.')
         except Exception as e:
             raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
@@ -185,15 +177,11 @@ class ChromeEngine(Engine):
                 # skipped under returnOnlyCookies and never reached when a solve
                 # fails, so without this the log grows for the session's life.
                 _drain_performance_log(driver)
-            if locked is not None:
-                locked.release()
-            if in_use is not None:
-                self._sessions.end_use(in_use)
+            if session is not None:
+                self._sessions.give_back(session)
             if not req.session and driver is not None:
                 try:
-                    if utils.PLATFORM_VERSION == "nt":
-                        driver.close()
-                    driver.quit()
+                    utils.quit_driver(driver)
                     logging.debug('A used instance of webdriver has been destroyed')
                 except Exception:
                     # Raised from here it would replace the answer already in hand.

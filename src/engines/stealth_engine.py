@@ -99,6 +99,9 @@ _API_SOLVE_SECONDS = 30
 # How long a browser gets to shut down. Generous because cutting the teardown
 # short is worse than waiting: the step that reaps the browser process runs last.
 _CLOSE_TIMEOUT_SECONDS = 60
+
+# How long a session's browser gets to say it is still there.
+_ALIVE_SECONDS = 5
 _POLL_SECONDS = 1.5
 
 # Cloudflare drops the challenge markup while it issues the next round, so a
@@ -324,7 +327,8 @@ class StealthEngine(Engine):
     def __init__(self):
         self._runtime = get_runtime()
         self._sessions = SessionStore(build=self._start_context,
-                                      teardown=self._close_context)
+                                      teardown=self._close_context,
+                                      is_alive=self._is_context_alive)
         # How long the request on this thread may spend launching a browser.
         # A session's browser is launched from inside SessionStore.get, which
         # fixes the signature, so the share reaches _start_context this way.
@@ -335,7 +339,7 @@ class StealthEngine(Engine):
     # Every rule below lives in sessions.SessionStore, shared with the Chrome
     # engine: idempotent creation, the in-use mark that keeps the reaper off a
     # live browser, TTL expiry, idle reaping and the cap. This engine supplies
-    # only how to start and close what a session holds.
+    # only how to start, check and close what a session holds.
 
     def _start_context(self, proxy: Optional[dict]) -> "StealthContext":
         ctx = StealthContext(geo.proxy_to_config(proxy))
@@ -348,6 +352,17 @@ class StealthEngine(Engine):
             self._close_context(ctx)
             raise
         return ctx
+
+    def _is_context_alive(self, ctx: "StealthContext") -> bool:
+        async def answers():
+            # browser.is_connected() stays true for a killed browser (measured).
+            await ctx.context.cookies()
+            return not ctx.page.is_closed()
+
+        try:
+            return self._runtime.run(answers(), timeout=_ALIVE_SECONDS)
+        except Exception:
+            return False
 
     def _close_context(self, ctx: "StealthContext") -> None:
         self._close_bounded(ctx)
@@ -397,12 +412,8 @@ class StealthEngine(Engine):
         started = time.monotonic()
         self._launch_budget.seconds = timeout
         own_ctx = False
-        # get() hands the session over already marked in use, so the reaper and
-        # the cap cannot close the browser under this request. Released in the
-        # finally below, exactly as the Chrome engine does it.
-        in_use = None
-        # The session lock this request holds, released in the finally below.
-        locked = None
+        # The session this request holds, given back in the finally below.
+        session = None
         ctx = None
         # Inside the try, exactly as the Chrome engine does it: a session whose
         # browser fails to launch used to escape unwrapped, so the client got a
@@ -411,17 +422,14 @@ class StealthEngine(Engine):
         try:
             if req.session:
                 ttl = timedelta(minutes=req.session_ttl_minutes) if req.session_ttl_minutes else None
-                session, _ = self._sessions.get(req.session, ttl, req.proxy)
-                in_use = session
+                # One request at a time on a session's browser, taken before the
+                # context's own lock so the wait happens on the request thread
+                # and counts against the share rather than queueing up on the
+                # event loop.
+                session, _ = self._sessions.borrow(
+                    req.session, ttl, req.proxy, lambda: budget.remaining_share(started, timeout))
                 # For the engine that may take over, as in the Chrome engine.
                 req.proxy = session.proxy
-                # One request at a time on this browser, the same rule the
-                # Chrome engine follows, taken before the context's own lock so
-                # the wait happens on the request thread and counts against the
-                # share rather than queueing up on the event loop.
-                if not session.lock.acquire(timeout=budget.remaining_share(started, timeout)):
-                    raise Exception("Timed out waiting for session '%s' to be free." % req.session)
-                locked = session.lock
                 ctx = session.payload
             else:
                 ctx = StealthContext(geo.proxy_to_config(req.proxy))
@@ -441,10 +449,8 @@ class StealthEngine(Engine):
             raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
         finally:
             self._launch_budget.seconds = None
-            if locked is not None:
-                locked.release()
-            if in_use is not None:
-                self._sessions.end_use(in_use)
+            if session is not None:
+                self._sessions.give_back(session)
             if own_ctx and ctx is not None:
                 try:
                     self._close_bounded(ctx)

@@ -3,6 +3,7 @@ import logging
 import os
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, List, Optional, Tuple
@@ -23,6 +24,10 @@ class Session:
     # Requests currently solving on this driver. Guarded by SessionStore's
     # lock, and read by the reaper so it never quits a browser mid-request.
     in_use: int = 0
+    # The client destroyed it while requests held it: the last one closes it.
+    is_retired: bool = False
+    # Its browser is closed or being closed, so nobody waiting may use it.
+    is_discarded: bool = False
     # The proxy this session's browser actually exits through. Kept because the
     # /v1 contract puts the proxy on sessions.create and ignores it on every
     # later request, so the request that triggers a rebuild does not carry it.
@@ -40,9 +45,6 @@ class Session:
 
     def lifetime(self) -> timedelta:
         return datetime.now() - self.created_at
-
-    def idle(self) -> timedelta:
-        return datetime.now() - self.last_used
 
 
 # The proxy each session id was created with, shared by both engines' stores.
@@ -68,6 +70,32 @@ _MARKS_KEPT = 10000
 # Told apart from "remembered as having no proxy": a session created without one
 # must be rebuilt without one, not on whatever proxy the next request carries.
 _UNKNOWN_SESSION = object()
+
+
+# One lock per id being created, in either engine, with how many threads want it.
+_CREATING: dict = {}
+_CREATING_LOCK = threading.Lock()
+
+
+@contextmanager
+def creating(session_id: str):
+    """Hold the right to create `session_id`, on every engine.
+
+    A launch takes seconds. Two creations of one id used to launch a browser
+    each, and on different engines both stayed, under the same id. Can be taken
+    again by the thread that holds it.
+    """
+    with _CREATING_LOCK:
+        entry = _CREATING.setdefault(session_id, [threading.RLock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _CREATING_LOCK:
+            entry[1] -= 1
+            if not entry[1]:
+                del _CREATING[session_id]
 
 
 def _mark_of(session_id: str) -> str:
@@ -171,7 +199,7 @@ def destroy(session_id: str, stores) -> bool:
 
     Every store lets go before any browser closes, which takes seconds: a client
     creating the id again meanwhile would otherwise find the old one, or lose
-    the proxy it just gave.
+    the proxy it just gave. A browser with a request on it closes after that.
     """
     if not session_id:
         return False
@@ -189,7 +217,8 @@ class SessionStore:
     Every lifecycle rule lives here and is shared: idempotent creation, the
     in-use mark that keeps the reaper off a live browser, TTL expiry, idle
     reaping and the per-engine cap. The engine supplies only ``build`` (make the
-    thing a session holds, given a proxy) and ``teardown`` (close it). Both
+    thing a session holds, given a proxy), ``teardown`` (close it) and
+    ``is_alive`` (whether it can still take a request). Both
     engines had this written out separately, with the same expiry race in each.
 
     Thread-safe: the session dict is guarded by a lock because request threads
@@ -198,10 +227,12 @@ class SessionStore:
     session operations.
     """
 
-    def __init__(self, build: Callable, teardown: Callable):
+    def __init__(self, build: Callable, teardown: Callable,
+                 is_alive: Callable = lambda _payload: True):
         self.sessions = {}
         self._build = build
         self._teardown_payload = teardown
+        self._is_alive = is_alive
         self._lock = threading.Lock()
 
     def create(self, session_id: Optional[str] = None, proxy: Optional[dict] = None,
@@ -217,7 +248,10 @@ class SessionStore:
         new session has been created (True) or an existing one was used (False).
         """
         session_id = session_id or str(uuid1())
+        with creating(session_id):
+            return self._create(session_id, proxy, claim)
 
+    def _create(self, session_id: str, proxy: Optional[dict], claim: bool) -> Tuple[Session, bool]:
         with self._lock:
             existing = self.sessions.get(session_id)
             if existing is not None:
@@ -239,32 +273,16 @@ class SessionStore:
             # Outside the lock, because of those seconds.
             payload = self._build(proxy)
         except Exception:
-            with self._lock:
-                winner = self.sessions.get(session_id)
-            if winner is not None:
-                # Another thread launched the same id meanwhile.
-                _remember_proxy(session_id, winner.proxy)
-            elif previous is _UNKNOWN_SESSION:
+            if previous is _UNKNOWN_SESSION:
                 _forget_proxy(session_id, marked)
             else:
                 _remember_proxy(session_id, previous)
             raise
         session = Session(session_id, payload, datetime.now(), proxy=proxy)
-
         with self._lock:
-            race = self.sessions.get(session_id)
-            if race is None:
-                self.sessions[session_id] = session
+            self.sessions[session_id] = session
             if claim:
-                self._claim(race if race is not None else session)
-        if race is not None:
-            # Another thread created the session while we were launching ours;
-            # discard the extra browser and use theirs. Their proxy is the one
-            # the session has, so ours must not be the one remembered either.
-            _remember_proxy(session_id, race.proxy)
-            self._teardown(session)
-            return race, False
-
+                self._claim(session)
         _remember_proxy(session_id, proxy)
         return session, True
 
@@ -287,22 +305,58 @@ class SessionStore:
             return self.sessions.pop(session_id, None)
 
     def close(self, session: Session) -> None:
-        """Close the browser of a session already removed. Never raises."""
+        """Close the browser of a session already removed. Never raises.
+
+        A request still on it finishes first, and ``end_use`` closes it then.
+        """
+        with self._lock:
+            session.is_retired = True
+            if session.in_use:
+                return
         self._teardown(session)
 
-    def discard(self, session_id: str) -> bool:
-        """Close a session's browser but keep the id's proxy.
+    def discard(self, session: Session) -> None:
+        """Close a session's browser at once, but keep the id's proxy.
 
         For a browser that can no longer be trusted (a solve that timed out with
         a command still in flight, say) rather than one the client is done with:
         the next request for this id rebuilds it, and rebuilds it on the same
         exit, which is what ``destroy`` deliberately forgets.
         """
-        session = self.take(session_id)
-        if session is None:
-            return False
-        self.close(session)
-        return True
+        with self._lock:
+            if session.is_discarded:
+                return
+            session.is_discarded = True
+            # The id can belong to a newer session by now.
+            if self.sessions.get(session.session_id) is session:
+                del self.sessions[session.session_id]
+        self._teardown(session)
+
+    def borrow(self, session_id: str, ttl: Optional[timedelta], proxy: Optional[dict],
+               time_left: Callable[[], float]) -> Tuple[Session, bool]:
+        """`get`, plus the session's one browser to this request alone.
+
+        Undone with ``give_back``. A browser that crashed, or that a request
+        before this one had to close while this one waited for it, is replaced on
+        the same proxy instead of failing every request that names the session.
+        """
+        while True:
+            session, fresh = self.get(session_id, ttl, proxy)
+            # Waiting counts against the request's share, like the launch does.
+            if not session.lock.acquire(timeout=time_left()):
+                self.end_use(session)
+                raise Exception("Timed out waiting for session '%s' to be free." % session_id)
+            if not session.is_discarded and (fresh or self._is_alive(session.payload)):
+                return session, fresh
+            logging.info("The browser of a session is gone; starting another (session_id=%s)",
+                         session_id)
+            proxy = session.proxy
+            self.discard(session)
+            self.give_back(session)
+
+    def give_back(self, session: Session) -> None:
+        session.lock.release()
+        self.end_use(session)
 
     def get(self, session_id: str, ttl: Optional[timedelta] = None,
             proxy: Optional[dict] = None) -> Tuple[Session, bool]:
@@ -361,6 +415,9 @@ class SessionStore:
             # moment it returned, so the next reaper pass could close a browser
             # a request had just finished with.
             session.last_used = datetime.now()
+            is_last = session.is_retired and not session.is_discarded and not session.in_use
+        if is_last:
+            self._teardown(session)
 
     def reap_idle(self, ttl: timedelta) -> List[str]:
         """Close and remove sessions idle longer than ``ttl``. Returns reaped ids."""

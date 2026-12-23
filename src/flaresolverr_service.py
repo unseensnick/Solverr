@@ -6,6 +6,7 @@ import threading
 import time
 from collections import OrderedDict
 from urllib.parse import urlparse
+from uuid import uuid1
 
 # Only these two schemes may reach a browser, matched on the literal prefix so
 # nothing normalizes its way past the check. See _validate_url.
@@ -20,17 +21,10 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore, destroy, proxy_for
+from sessions import SessionStore, creating, destroy, proxy_for
 
-def _quit_driver(driver) -> None:
-    """Close a Selenium driver. The extra close() is a Windows-only quirk kept
-    from upstream: quit() alone leaves the window behind there."""
-    if utils.PLATFORM_VERSION == "nt":
-        driver.close()
-    driver.quit()
-
-
-SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=_quit_driver)
+SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=utils.quit_driver,
+                                is_alive=utils.is_driver_alive)
 
 # Chrome (Selenium + undetected_chromedriver) is the default engine and owns its
 # own session store. The stealth engine (Camoufox + playwright-captcha) is
@@ -199,17 +193,23 @@ def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     # rather than falling through to Chrome.
     engine = forced if forced in ('chrome', 'stealth') else config.default_engine().lower()
 
-    if req.session:
-        # Idempotent across both pools, not just the one this call would use: a
-        # fallback can leave the id live in the other one, and creating it again
-        # here opened a second browser under the same id and reported it as new.
-        for name in _available_engines():
-            if _pool_has(name, req.session):
-                return V1ResponseBase({
-                    "status": STATUS_OK,
-                    "message": "Session already exists.",
-                    "session": req.session
-                })
+    if not req.session:
+        req.session = str(uuid1())
+    with creating(req.session):
+        return _create_session(req, engine)
+
+
+def _create_session(req: V1RequestBase, engine: str) -> V1ResponseBase:
+    # Idempotent across both pools, not just the one this call would use: a
+    # fallback can leave the id live in the other one, and creating it again
+    # here opened a second browser under the same id and reported it as new.
+    for name in _available_engines():
+        if _pool_has(name, req.session):
+            return V1ResponseBase({
+                "status": STATUS_OK,
+                "message": "Session already exists.",
+                "session": req.session
+            })
 
     if engine == 'stealth':
         if STEALTH_ENGINE is None:

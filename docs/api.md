@@ -128,7 +128,7 @@ Returns the ids of all open sessions on both engines.
 
 ## `sessions.destroy`
 
-Closes a session's browser and frees its memory.
+Closes a session's browser and frees its memory. A request still using the session finishes first, and the browser closes after it.
 
 | Parameter | Notes |
 | --------- | ----- |

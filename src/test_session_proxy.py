@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import flaresolverr_service
 import sessions
 from dtos import V1RequestBase
+from engines import chrome_engine
 from engines.chrome_engine import ChromeEngine
 from engines.stealth_engine import StealthEngine
 from sessions import SessionStore
@@ -185,13 +186,15 @@ class DestroyedMidRequest(unittest.TestCase):
         # The id can be destroyed, and its proxy forgotten, right after.
         for engine in (ChromeEngine(sessions=None), StealthEngine.__new__(StealthEngine)):
             with self.subTest(engine=engine.name):
-                session = MagicMock(proxy=PROXY)
-                session.lock.acquire.return_value = False
-                engine._sessions = engine._launch_budget = MagicMock()
-                engine._sessions.get.return_value = (session, False)
+                engine._launch_budget = engine._runtime = MagicMock()
+                engine._sessions = MagicMock()
+                engine._sessions.borrow.return_value = (MagicMock(proxy=PROXY), False)
                 req = V1RequestBase({"url": "https://example-site.tld/", "session": "s"})
-                with self.assertRaises(Exception):
-                    engine.solve(req, "GET", 1)
+                engine._runtime.run.side_effect = Exception("stop")
+                with patch.object(chrome_engine, "_apply_timezone", side_effect=Exception("stop")), \
+                        patch.object(StealthEngine, "_do_solve", MagicMock()), \
+                        self.assertRaises(Exception):
+                    engine.solve(req, "GET", 10)
                 self.assertEqual(req.proxy, PROXY)
 
     def test_a_session_made_again_while_the_old_browser_closes_keeps_its_proxy(self):
@@ -235,29 +238,6 @@ class DestroyedMidRequest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     SessionStore(build=fail, teardown=None).create("s", {"url": "http://other:1"})
                 self.assertEqual(sessions.proxy_for("s", None), before)
-
-    def test_a_launch_that_loses_or_fails_keeps_the_winner_proxy(self):
-        other = {"url": "http://other:1"}
-        for fails in (False, True):
-            with self.subTest(fails=fails):
-                sessions._PROXY_BY_ID.clear()
-                sessions._marks = None
-
-                def build(proxy):
-                    if proxy == other:
-                        store.create("s", PROXY)
-                        # The two launches overlap, so either can write last.
-                        sessions._remember_proxy("s", other)
-                        if fails:
-                            raise RuntimeError("no browser")
-                    return MagicMock()
-
-                store = SessionStore(build=build, teardown=lambda _p: None)
-                try:
-                    store.create("s", other)
-                except RuntimeError:
-                    pass
-                self.assertEqual(sessions.proxy_for("s", None), PROXY)
 
     def test_the_fallback_still_goes_out_through_the_session_proxy(self):
         store = store_with(_Builder())

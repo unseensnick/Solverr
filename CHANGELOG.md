@@ -17,7 +17,10 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
 - **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
 - **A form field named `submit` is now sent.**
-- **Destroying a session, or creating one, while a request is using it no longer sends that request out from the server's own address instead of the session's proxy.**
+- **A session whose browser crashed gets a new one on its next request, instead of failing every request until it is destroyed.** The cookies of the crashed browser are lost.
+- **Destroying a session while a request is using it now lets that request finish, instead of failing it or sending it out from the server's own address.**
+- **A request waiting for a busy session no longer fails when the request before it times out.**
+- **Two `sessions.create` calls for the same id at the same moment, one per engine, no longer open two browsers.**
 - **Chrome no longer returns the previous page, or its own start page, as a success when a website answers with a download or with nothing.**
 - **With `waitInSeconds`, the URL and headers now describe the same page as the HTML, and a page that turns into a block or error page during the wait is reported as a failure.**
 - **A page with a common loading spinner, or a title that only starts like a challenge or "Access denied", is no longer mistaken for a challenge or an IP ban.**

@@ -9,6 +9,8 @@ import tempfile
 import time
 import urllib.parse
 
+from func_timeout import FunctionTimedOut, func_timeout
+from selenium.common import UnexpectedAlertPresentException
 from selenium.webdriver.chrome.webdriver import WebDriver
 import undetected_chromedriver as uc
 
@@ -23,6 +25,10 @@ CHROME_MAJOR_VERSION = None
 USER_AGENT = None
 XVFB_DISPLAY = None
 PATCHED_DRIVER_PATH = None
+
+# How long a session's browser gets to say it is still there. One that takes
+# longer has a command stuck in its driver, so it could not be used either.
+_ALIVE_SECONDS = 5
 
 # Ten seconds for the proxy extension's service worker to start after launch.
 _EXTENSION_POLL_SECONDS = 0.1
@@ -469,9 +475,32 @@ def get_user_agent(driver=None) -> str:
         raise Exception("Error getting browser User-Agent. " + str(e))
     finally:
         if own_driver and driver is not None:
-            if PLATFORM_VERSION == "nt":
-                driver.close()
-            driver.quit()
+            quit_driver(driver)
+
+
+def quit_driver(driver: WebDriver) -> None:
+    """Close a Selenium driver. The extra close() is a Windows-only quirk kept
+    from upstream: quit() alone leaves the window behind there."""
+    try:
+        if PLATFORM_VERSION == "nt":
+            driver.close()
+    except Exception:
+        logging.debug("could not close the browser window", exc_info=True)
+    finally:
+        driver.quit()
+
+
+def is_driver_alive(driver: WebDriver) -> bool:
+    """Whether the driver still has a browser and a page to load things in."""
+    try:
+        # Answered by the browser itself, so a page busy with its own scripts
+        # does not hold it up, and it fails for a crashed page as well.
+        func_timeout(_ALIVE_SECONDS, driver.execute_cdp_cmd, ("Browser.getVersion", {}))
+        return True
+    except UnexpectedAlertPresentException:
+        return True  # a dialog the last page left open; the driver closed it
+    except (Exception, FunctionTimedOut):
+        return False
 
 
 def start_xvfb_display():
