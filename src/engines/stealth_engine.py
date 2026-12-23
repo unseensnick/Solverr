@@ -21,7 +21,7 @@ from typing import List, Optional, Tuple
 
 from invisible_playwright._pw.async_api import Page as VendoredPage
 from invisible_playwright.async_api import InvisiblePlaywright
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from invisible_playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright_captcha import CaptchaType, ClickSolver, FrameworkType, TwoCaptchaSolver
 
 import assembly
@@ -108,6 +108,9 @@ _RELOAD_ROOM_SECONDS = 8
 # How a goto fails when the page it was leaving navigates by itself: the first
 # when the other document lands first, the second when this one is cancelled.
 _INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
+
+# Only Firefox's own network error page links this stylesheet.
+_ERROR_PAGE_SELECTOR = 'link[href="chrome://global/skin/aboutNetError.css"]'
 
 # playwright-captcha logs each failed click attempt at ERROR, which is expected
 # and harmless for non-interactive interstitials (no checkbox to click). We handle
@@ -473,8 +476,13 @@ class StealthEngine(Engine):
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
-                await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                  wait_until="domcontentloaded", timeout=0)
+                try:
+                    await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
+                                      wait_until="domcontentloaded", timeout=0)
+                except Exception as e:
+                    # The answer arrived before the form page had finished loading.
+                    if not any(sign in str(e) for sign in _INTERRUPTED):
+                        raise
                 # The form page is a loaded document too, so a load state alone is
                 # met before the submit has gone anywhere and a slow answer left
                 # the form itself to be returned as the page.
@@ -625,6 +633,8 @@ class StealthEngine(Engine):
             else:
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
+
+            await self._raise_on_error_page(page)
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -813,6 +823,19 @@ class StealthEngine(Engine):
         """
         await asyncio.sleep(_CHALLENGE_CONFIRM_SECONDS)
         return (await self._detect_settled(page))[0] != "challenge"
+
+    async def _raise_on_error_page(self, page) -> None:
+        """Fail when Firefox is showing its own error page instead of the site's.
+
+        A POST is submitted by a form after goto() has returned, and this library
+        version ends the wait for it quietly on the error page.
+        """
+        try:
+            failed = await page.query_selector(_ERROR_PAGE_SELECTOR)
+        except Exception:
+            return
+        if failed:
+            raise Exception("Navigation failed: Firefox error page")
 
     async def _is_interstitial(self, page) -> bool:
         """Whether a full-page challenge's own markup is on the page.

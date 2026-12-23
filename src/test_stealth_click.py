@@ -373,6 +373,14 @@ class ReloadingThePage(unittest.TestCase):
             StealthHarness().solve(world, timeout=1.0, method=method, postData="a=b")
         return world, str(caught.exception)
 
+    def test_a_site_that_answers_before_the_form_settles_is_not_an_error(self):
+        async def goto(page, url, **_kwargs):
+            raise Exception("Page.goto: Navigation to \"data:\" is interrupted by another navigation")
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto):
+            result = StealthHarness().solve(World(), method="POST", postData="a=b")
+        self.assertEqual(result.status, 200)
+
     def test_a_stuck_solve_navigates_again(self):
         for method in ("GET", "POST"):
             with self.subTest(method=method):

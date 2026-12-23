@@ -336,6 +336,7 @@ class _PlaywrightPage:
         self.world = world
         self.waited = False
         self.closed = False
+        self.error_page = False
         self.context = _PlaywrightContext(self)
         self.main_frame = object()
         self._response_handlers = []
@@ -351,6 +352,8 @@ class _PlaywrightPage:
         return self.world.html
 
     async def query_selector(self, selector):
+        if "aboutNetError" in selector:
+            return object() if self.error_page else None
         return object() if self.world.has(selector) else None
 
     def locator(self, selector):
@@ -375,7 +378,8 @@ class _PlaywrightPage:
         assert not matches("data:text/html,form") and matches(self.url)
         self.world.left_form += 1
         if self.world.unreachable:
-            raise Exception("NS_ERROR_CONNECTION_REFUSED")
+            # Nothing is raised: the browser's error page is all there is to see.
+            self.error_page = True
 
     async def wait_for_load_state(self, state=None, timeout=None):
         self.world.settle_waits.append((state, timeout))
