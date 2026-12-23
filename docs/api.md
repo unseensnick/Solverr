@@ -102,7 +102,11 @@ Like `request.get`, and it also sends a form.
 
 | Parameter | Notes |
 | --------- | ----- |
-| `postData` | Required. The form as an `application/x-www-form-urlencoded` string, for example `a=b&c=d`. |
+| `postData` | Required. The form as an `application/x-www-form-urlencoded` string, for example `a=b&c=d`. A `+` means a space, so write a real plus sign as `%2B`. |
+
+The form is submitted from a page on the site's own origin, so the site sees its own `Origin` and gets the cookies your session holds for it. `cookies` are set before the form is sent.
+
+The form is sent to the site once. If something goes wrong after the site may have received it, Solverr returns an error saying so and does not try the other engine, because that could place an order twice. Check with the site before you send the request again.
 
 ## `sessions.create`
 

@@ -11,13 +11,17 @@ and the share of `maxTimeout` this engine gets. Those have diverged from
 upstream deliberately, and each divergence is recorded in
 docs/dev/upstream-sync.md.
 """
+import base64
+import itertools
 import json
 import logging
 import re
+import threading
 import time
 from datetime import timedelta
 from random import uniform
 from typing import Optional
+from urllib.parse import urlsplit
 
 from func_timeout import FunctionTimedOut, func_timeout
 from selenium.common import (NoSuchElementException, StaleElementReferenceException,
@@ -29,6 +33,8 @@ from selenium.webdriver.support.expected_conditions import (
     presence_of_element_located, staleness_of, title_is)
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.wait import WebDriverWait
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 import assembly
 import budget
@@ -39,7 +45,8 @@ import utils
 from detection import CHALLENGE_TITLES, CHALLENGE_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html, require_an_answer
+from postform import (FORM_CONTENT_TYPE, FORM_PATH, build_post_html, form_url, is_form_page,
+                      require_an_answer)
 
 # One CSS list rather than a selector-by-selector sweep, so the wait below is
 # bounded once no matter how long TURNSTILE_SELECTORS grows.
@@ -67,6 +74,11 @@ _SETTLE_MAX_POLLS = 50
 # activity, which Selenium cannot see without the performance log.
 _PAGE_STATE_SCRIPT = ("return [location.href, document.readyState, performance.timeOrigin, "
                       "performance.getEntriesByType('resource').length]")
+
+# How long the POST form may take to load, which needs no network.
+_FORM_LOAD_SECONDS = 10.0
+# How long a POST that was answered without a page may still turn into one.
+_NO_PAGE_SECONDS = 2.0
 
 # What disableMedia blocks: images, stylesheets and fonts, which is what the
 # README promises and what the stealth engine blocks by resource type. Chrome
@@ -149,7 +161,7 @@ class ChromeEngine(Engine):
                 left = budget.remaining_share(started, timeout)
             else:
                 logging.debug("no budget left to set the browser timezone")
-            return func_timeout(left, self._evil_logic, (req, driver, method, left))
+            return func_timeout(left, self._solve_page, (req, driver, method, left))
         except FunctionTimedOut:
             # func_timeout stops the worker thread asynchronously, so the driver
             # command it was in the middle of can still be running when we get
@@ -174,13 +186,24 @@ class ChromeEngine(Engine):
             if in_use is not None:
                 self._sessions.end_use(in_use)
             if not req.session and driver is not None:
-                if utils.PLATFORM_VERSION == "nt":
-                    driver.close()
-                driver.quit()
-                logging.debug('A used instance of webdriver has been destroyed')
+                try:
+                    if utils.PLATFORM_VERSION == "nt":
+                        driver.close()
+                    driver.quit()
+                    logging.debug('A used instance of webdriver has been destroyed')
+                except Exception:
+                    # Raised from here it would replace the answer already in hand.
+                    logging.warning("Could not close a used browser", exc_info=True)
+
+    def _solve_page(self, req: V1RequestBase, driver: WebDriver, method: str,
+                    timeout: float) -> SolveResult:
+        if method != "POST":
+            return self._evil_logic(req, driver, method, timeout)
+        with _FormPost(req, driver) as form:
+            return self._evil_logic(req, driver, method, timeout, form)
 
     def _evil_logic(self, req: V1RequestBase, driver: WebDriver, method: str,
-                    timeout: float) -> SolveResult:
+                    timeout: float, form: Optional["_FormPost"] = None) -> SolveResult:
         message = ""
         started = time.monotonic()
 
@@ -208,20 +231,23 @@ class ChromeEngine(Engine):
 
         def navigate(_arg):
             if method == "POST":
-                _post_request(req, driver)
+                form.submit()
             else:
                 driver.get(req.url)
 
         def set_cookies(cookies):
             for cookie in cookies:
-                driver.delete_cookie(cookie['name'])
-                driver.add_cookie(cookie)
+                if method == "POST":
+                    _set_cookie_before_load(driver, cookie, req.url)
+                else:
+                    driver.delete_cookie(cookie['name'])
+                    driver.add_cookie(cookie)
 
         # The navigate-then-cookies-then-navigate order is shared with the
         # stealth engine (pipeline.py); only the two steps above are Chrome's.
         pipeline.run({pipeline.Step.NAVIGATE: navigate,
                       pipeline.Step.SET_COOKIES: set_cookies},
-                     kernel=pipeline.approach, req=req)
+                     kernel=pipeline.approach, req=req, method=method)
         _raise_on_error_page(driver)
         require_an_answer(method, driver.current_url)
 
@@ -244,14 +270,24 @@ class ChromeEngine(Engine):
         # time: without a tabs_till_verify count there is no way to reach the
         # checkbox, and treating the widget as a challenge would spend the whole
         # budget in a wait loop that cannot win.
-        found, _is_turnstile, reason = pipeline.run({
+        looks = {
             pipeline.Look.TITLE: lambda _arg: driver.title,
             pipeline.Look.SELECTOR: lambda selector: bool(
                 driver.find_elements(By.CSS_SELECTOR, selector)),
+            pipeline.Look.REDIRECTED: lambda _arg: form.was_redirected(),
             pipeline.Step.SETTLE: lambda _arg: _settle(
                 driver, budget.solve_deadline(started, timeout)),
-        }, kernel=pipeline.settled_verdict,
+        }
+        found, _is_turnstile, reason = pipeline.run(
+            looks, kernel=pipeline.settled_verdict,
             turnstile_is_a_challenge=self.presses_checkbox_unaided)
+
+        def note_delivery(seen):
+            if method == "POST":
+                delivered = pipeline.run(looks, kernel=pipeline.post_delivered, found=seen)
+                req.post_sent = delivered or form.is_unanswered
+
+        note_delivery(found)
         # After the verdict, because the settle may have moved the page: the
         # redirect wait below watches this element go stale.
         html_element = driver.find_element(By.TAG_NAME, "html")
@@ -283,10 +319,14 @@ class ChromeEngine(Engine):
                             presence_of_element_located((By.CSS_SELECTOR, selector)))
 
                     # all elements not found
+                    # Cloudflare passes a held POST on once its challenge clears.
+                    note_delivery(pipeline.Verdict.NONE)
                     break
 
                 except TimeoutException:
                     logging.debug("Timeout waiting for selector")
+                    # The site's own page may be up, still matching a selector.
+                    note_delivery(pipeline.Verdict.CHALLENGE)
 
                     click_verify(driver)
 
@@ -602,6 +642,126 @@ def _resolve_turnstile_captcha(driver: WebDriver, tabs: int, deadline: float) ->
     return _get_turnstile_token(driver=driver, tabs=tabs, deadline=deadline)
 
 
-def _post_request(req: V1RequestBase, driver: WebDriver):
-    html_content = build_post_html(req.url, req.postData)
-    driver.get("data:text/html;charset=utf-8," + html_content)
+def _set_cookie_before_load(driver: WebDriver, cookie: dict, url: str) -> None:
+    """Set a caller's cookie for `url` while the browser is still elsewhere.
+
+    Selenium's add_cookie only takes one for the page being shown.
+    """
+    params = {key: cookie[key] for key in ("name", "value", "domain", "path", "secure",
+                                           "httpOnly", "sameSite") if key in cookie}
+    if "expiry" in cookie:
+        params["expires"] = cookie["expiry"]
+    driver.execute_cdp_cmd("Network.deleteCookies", {"name": cookie["name"], "url": url})
+    if not driver.execute_cdp_cmd("Network.setCookie", {**params, "url": url}).get("success"):
+        raise Exception("Chrome refused the cookie '%s'" % cookie["name"])
+
+
+class _FormPost:
+    """Submits a POST from a form on the site's own origin, and follows it.
+
+    Over a DevTools connection of its own: chromedriver holds every command back
+    while a page load is paused, the one that would answer it included. The
+    connection stays open for the solve, because a cleared challenge sends the
+    form on by itself and chromedriver answers nothing until the site has.
+    """
+
+    def __init__(self, req: V1RequestBase, driver: WebDriver):
+        self._req = req
+        self._driver = driver
+        self._ids = itertools.count(1)
+        self._frame = None
+        self._method = None
+        # The browser has sent the form and the answer has not started yet.
+        self.is_unanswered = False
+
+    def __enter__(self):
+        address = self._driver.capabilities["goog:chromeOptions"]["debuggerAddress"]
+        self._devtools = connect(
+            f"ws://{address}/devtools/page/{self._driver.current_window_handle}",
+            max_size=None, proxy=None, close_timeout=1)
+        return self
+
+    def __exit__(self, *_exc):
+        self._devtools.close()
+
+    def was_redirected(self) -> bool:
+        """Whether the site took the form and sent the browser on."""
+        return self._method is not None and self._method != "POST"
+
+    def submit(self):
+        """Submit the form and wait for the answer to replace it."""
+        self._send("Page.enable")
+        self._send("Network.enable")
+        # A site's service worker would answer the form's address in its place.
+        self._send("Network.setBypassServiceWorker", bypass=True)
+        # Matched by path: Chrome rewrites the rest of the address, case, port and
+        # an upgrade to https included.
+        self._send("Fetch.enable", patterns=[{"urlPattern": "*" + FORM_PATH}])
+        self._send("Page.navigate", url=form_url(self._req.url))
+
+        give_up_at = time.monotonic() + _FORM_LOAD_SECONDS
+        while give_up_at is None or time.monotonic() < give_up_at:
+            try:
+                # Short, because func_timeout cannot interrupt a wait.
+                event = json.loads(self._devtools.recv(timeout=0.5))
+            except TimeoutError:
+                continue
+            self._follow(event)
+            name, params = event.get("method"), event.get("params")
+            if name == "Fetch.requestPaused":
+                if self._serve(params):
+                    give_up_at = None
+            elif name == "Page.frameNavigated" and self._frame is not None:
+                frame = params["frame"]
+                if "parentId" not in frame and not is_form_page(frame["url"]):
+                    break
+            elif name == "Network.loadingFailed" and params.get("type") == "Document" \
+                    and self._frame is not None:
+                # A 204 or a download, or the browser's error page about to show.
+                give_up_at = time.monotonic() + _NO_PAGE_SECONDS
+        if self._frame is None:
+            raise Exception("The POST form could not be loaded")
+        self._send("Fetch.disable")
+        self._send("Network.setBypassServiceWorker", bypass=False)
+        threading.Thread(target=self._keep_following, daemon=True).start()
+
+    def _send(self, command, **params):
+        self._devtools.send(json.dumps({"id": next(self._ids), "method": command, "params": params}))
+
+    def _serve(self, paused) -> bool:
+        """Answer a request for the form's address; False when it was refused."""
+        if urlsplit(paused["request"]["url"]).scheme != urlsplit(self._req.url).scheme:
+            # Chrome tries https first for an http page, and warns before an https
+            # form is sent to an http address. Refused, it loads the address that
+            # was asked for.
+            self._send("Fetch.failRequest", requestId=paused["requestId"],
+                       errorReason="ConnectionFailed")
+            return False
+        self._frame = paused["frameId"]
+        self._req.post_sent = True
+        markup = build_post_html(self._req.url, self._req.postData)
+        self._send("Fetch.fulfillRequest", requestId=paused["requestId"], responseCode=200,
+                   responseHeaders=[{"name": "Content-Type", "value": FORM_CONTENT_TYPE}],
+                   body=base64.b64encode(markup.encode()).decode())
+        return True
+
+    def _follow(self, event):
+        """Keep up with the page's own requests, the form on its way included."""
+        name, params = event.get("method"), event.get("params")
+        if name not in ("Network.requestWillBeSent", "Network.responseReceived") \
+                or params.get("type") != "Document" or params.get("frameId") != self._frame:
+            return
+        if name == "Network.responseReceived":
+            self.is_unanswered = False
+        elif not is_form_page(params["request"]["url"]):
+            self._method = params["request"]["method"]
+            self.is_unanswered = self._method == "POST"
+            if self.is_unanswered:
+                self._req.post_sent = True
+
+    def _keep_following(self):
+        try:
+            for message in self._devtools:
+                self._follow(json.loads(message))
+        except ConnectionClosed:
+            logging.debug("the DevTools connection of a POST ended")

@@ -35,7 +35,8 @@ from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html, require_an_answer
+from postform import (FORM_CONTENT_TYPE, build_post_html, data_form_url, form_url,
+                      is_form_page, require_an_answer)
 from sessions import SessionStore
 
 # Best-effort settle waits are bounded; the hard navigation cap comes from the
@@ -191,6 +192,12 @@ def _to_playwright_cookies(cookies: list, url: str) -> list:
 async def _present(page, selector) -> bool:
     """Whether a selector matches, as the shared verdict rule expects it."""
     return await page.query_selector(selector) is not None
+
+
+def _looks(page) -> dict:
+    """How the shared page rules (pipeline.py) read `page`."""
+    return {pipeline.Look.TITLE: lambda _arg: page.title(),
+            pipeline.Look.SELECTOR: lambda selector: _present(page, selector)}
 
 
 async def _value(value):
@@ -458,6 +465,8 @@ class StealthEngine(Engine):
         # page.goto() return value is not enough: after a solved challenge the real
         # document arrives in a later navigation.
         main_response = None
+        # The form's request, while the browser has no answer to it yet.
+        unanswered = None
         instrumented = []
 
         async def instrument(target):
@@ -474,19 +483,46 @@ class StealthEngine(Engine):
                 await target.route("**/*", block_handler)
 
             def remember_main_response(response):
-                nonlocal main_response
+                nonlocal main_response, unanswered
                 try:
                     # is_navigation_request() first: reading .frame raises for a
                     # request issued before its frame exists (a Turnstile iframe
                     # does this), and an exception here surfaces on an unrelated
                     # later call.
-                    if response.request.is_navigation_request() and response.frame is target.main_frame:
+                    if response.request.is_navigation_request() and response.frame is target.main_frame \
+                            and not is_form_page(response.url):
                         main_response = response
+                        unanswered = None
                 except Exception:
                     logging.debug("could not classify a response", exc_info=True)
 
+            def follow_form(request):
+                """Note a form on its way: a cleared challenge sends it on by itself."""
+                nonlocal unanswered
+                try:
+                    if request.method == "POST" and request.is_navigation_request() \
+                            and request.frame is target.main_frame:
+                        unanswered = request
+                        req.post_sent = True
+                except Exception:
+                    logging.debug("could not classify a request", exc_info=True)
+
             target.on("response", remember_main_response)
-            instrumented.append((target, block_handler, remember_main_response))
+            target.on("request", follow_form)
+            instrumented.append((target, block_handler, remember_main_response, follow_form))
+
+        async def load_form(target, address):
+            try:
+                await target.goto(address, wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
+            except Exception as e:
+                # The answer may arrive before the form page has finished loading.
+                if any(sign in str(e) for sign in _INTERRUPTED):
+                    return
+                if not address.startswith("data:"):
+                    raise
+                # The message quotes the form, field values included, and is logged.
+                raise Exception(
+                    f"The POST form could not be submitted: {type(e).__name__}") from None
 
         async def submit_form(target):
             """Submit the POST and wait for the site's answer to replace the form.
@@ -499,7 +535,7 @@ class StealthEngine(Engine):
                 try:
                     ours = request is None or (request.is_navigation_request()
                                                and request.frame is target.main_frame)
-                    if ours and target.url.startswith("data:"):
+                    if ours and is_form_page(target.url):
                         limit.reschedule(asyncio.get_running_loop().time() + _NO_PAGE_SECONDS)
                 except Exception:
                     logging.debug("could not classify a dropped request", exc_info=True)
@@ -507,29 +543,47 @@ class StealthEngine(Engine):
             def downloaded(_download):
                 give_up()
 
+            served = False
+
+            async def serve_form(route):
+                nonlocal served
+                served = req.post_sent = True
+                action, shown = urlsplit(req.url), urlsplit(route.request.url)
+                if action.scheme != shown.scheme:
+                    # An https page may not post to http without a warning.
+                    action = action._replace(scheme=shown.scheme, netloc=shown.netloc)
+                await route.fulfill(content_type=FORM_CONTENT_TYPE,
+                                    body=build_post_html(action.geturl(), req.postData))
+
+            # Matched by path: the browser rewrites the rest of the address, case,
+            # port and an upgrade to https included.
+            await target.route(is_form_page, serve_form)
             try:
                 async with asyncio.timeout(None) as limit:
                     # Before the form loads, because it submits itself at once.
                     target.on("requestfailed", give_up)
                     target.on("download", downloaded)
-                    try:
-                        await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                          wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
-                    except Exception as e:
-                        # The answer may arrive before the form page has finished
-                        # loading. Any other message quotes the form, field values
-                        # included, and is logged.
-                        if not any(sign in str(e) for sign in _INTERRUPTED):
-                            raise Exception(
-                                f"The POST form could not be submitted: {type(e).__name__}") from None
+                    form = form_url(req.url)
+                    await load_form(target, form)
+                    if not served and urlsplit(target.url).scheme != urlsplit(form).scheme:
+                        # A site known to be https-only: the browser redirects
+                        # itself there, past the route.
+                        await load_form(target, form.replace("http:", "https:", 1))
+                    if not served:
+                        # The site's own service worker answered for the address,
+                        # which this browser offers no way around.
+                        logging.debug("the POST form was not served; using a data: page")
+                        req.post_sent = True
+                        await load_form(target, data_form_url(req.url, req.postData))
                     # The form page is a loaded document too, so a load state alone is
                     # met before the submit has gone anywhere and a slow answer left
                     # the form itself to be returned as the page.
-                    await target.wait_for_url(lambda url: not url.startswith("data:"),
+                    await target.wait_for_url(lambda url: not is_form_page(url),
                                               wait_until="commit", timeout=0)
             except TimeoutError:
                 require_an_answer(method, target.url)
             finally:
+                await target.unroute(is_form_page, serve_form)
                 target.remove_listener("requestfailed", give_up)
                 target.remove_listener("download", downloaded)
 
@@ -547,26 +601,49 @@ class StealthEngine(Engine):
                 try:
                     await target.goto(req.url, wait_until=wait_until, timeout=0)
                 except Exception as e:
-                    # An earlier POST's form still loading in this session is
-                    # quoted here, field values included.
+                    # An earlier POST's data: form still loading in this session
+                    # is quoted here, field values included.
                     if '"data:' not in str(e):
                         raise
                     raise Exception(f"Navigation failed: {_INTERRUPTED[0]}") from None
 
+        def was_redirected():
+            """Whether the site took the form and sent the browser on."""
+            return main_response is not None and main_response.request.method != "POST"
+
+        async def note_delivery(seen):
+            """Record whether the form got past Cloudflare to the site."""
+            if method == "POST":
+                async def redirected(_arg):
+                    return was_redirected()
+
+                delivered = await self._past_navigation(lambda: pipeline.run_async(
+                    {**_looks(page), pipeline.Look.REDIRECTED: redirected},
+                    kernel=pipeline.post_delivered, found=seen))
+                req.post_sent = delivered or unanswered is not None
+
+        def may_load_again():
+            """Whether the page can be asked for again without a second order."""
+            return method != "POST" or was_redirected() or not req.post_sent
+
+        async def load_again(target, address, **wait):
+            """Load `address`, the page being shown, once `may_load_again` allows it."""
+            if method == "POST" and was_redirected():
+                await target.goto(address, timeout=0, **wait)
+            else:
+                await navigate(target, **wait)
+
         async def reload(deadline):
             """Load the challenged page again, giving up quietly at the deadline."""
+            await note_delivery(pipeline.Verdict.CHALLENGE)
+            if not may_load_again():
+                return
+
             async def load():
                 try:
                     # "commit", because a challenge page was measured holding
                     # domcontentloaded back for as long as it stayed unsolved.
-                    if method == "POST" and main_response is not None \
-                            and main_response.request.method != "POST":
-                        # The site took the form and sent the browser on, so only
-                        # the page it led to is stuck. Submitting again would
-                        # place the same order twice.
-                        await page.goto(page.url, wait_until="commit", timeout=0)
-                    else:
-                        await navigate(page, wait_until="commit")
+                    await load_again(page, page.url, wait_until="commit")
                 except Exception as e:
                     # The old page cleared just as it was being replaced.
                     if not any(sign in str(e) for sign in _INTERRUPTED):
@@ -599,6 +676,7 @@ class StealthEngine(Engine):
             nonlocal click, page
             if click is None:
                 target = await ctx.context.new_page()
+                address = page.url
                 # Registered before the solver is prepared: preparing it can
                 # raise or be cancelled, and the teardown below only closes what
                 # is registered, so the page stayed open in a session's context.
@@ -609,7 +687,7 @@ class StealthEngine(Engine):
                 click = (target, solver_cm, await solver_cm.__aenter__())
                 await instrument(target)
                 page = target
-                await navigate(target)
+                await load_again(target, address, wait_until="domcontentloaded")
             return click[2]
 
         try:
@@ -624,7 +702,7 @@ class StealthEngine(Engine):
                  pipeline.Step.SET_COOKIES:
                      lambda cookies: ctx.context.add_cookies(
                          _to_playwright_cookies(cookies, req.url))},
-                kernel=pipeline.approach, req=req)
+                kernel=pipeline.approach, req=req, method=method)
 
             if utils.get_config_log_html():
                 logging.debug(f"Response HTML:\n{await page.content()}")
@@ -632,6 +710,9 @@ class StealthEngine(Engine):
             kind, is_turnstile = await self._detect_settled(
                 page, kernel=pipeline.settled_verdict)
 
+            await note_delivery({"denied": pipeline.Verdict.DENIED,
+                                 "challenge": pipeline.Verdict.CHALLENGE,
+                                 "none": pipeline.Verdict.NONE}[kind])
             if kind == "denied":
                 raise Exception(pipeline.BLOCKED_MESSAGE)
 
@@ -662,15 +743,19 @@ class StealthEngine(Engine):
                 # needs the solver's init scripts. Only the paid escalation below
                 # does, and it moves to the throwaway page for them.
                 solved = await self._wait_until_cleared(page, deadline, reload)
+                await note_delivery(pipeline.Verdict.NONE if solved
+                                    else pipeline.Verdict.CHALLENGE)
 
                 # Escalate to the paid CAPTCHA API only if configured and still
                 # stuck. The budget for it was kept back above.
-                if not solved and config.api_solver_enabled():
+                if not solved and config.api_solver_enabled() and may_load_again():
                     logging.info("Escalating to paid CAPTCHA API solver (%s)...",
                                  config.captcha_provider())
                     await open_click_page()
                     await self._api_solve(page, captcha_type)
                     solved = (await self._detect_settled(page))[0] != "challenge"
+                    await note_delivery(pipeline.Verdict.NONE if solved
+                                    else pipeline.Verdict.CHALLENGE)
 
                 if not solved:
                     raise Exception("Challenge still present after solving attempts")
@@ -764,8 +849,9 @@ class StealthEngine(Engine):
                 assembly.Read.COOKIES: cookies,
             })
         finally:
-            for target, block_handler, response_handler in instrumented:
+            for target, block_handler, response_handler, request_handler in instrumented:
                 target.remove_listener("response", response_handler)
+                target.remove_listener("request", request_handler)
                 if block_handler is not None:
                     try:
                         await target.unroute("**/*", block_handler)
@@ -1089,9 +1175,7 @@ class StealthEngine(Engine):
                 logging.debug("networkidle wait timed out")
 
         found, is_turnstile, _reason = await pipeline.run_async({
-            pipeline.Look.TITLE: lambda _arg: page.title(),
-            pipeline.Look.SELECTOR: lambda selector: _present(page, selector),
-            pipeline.Step.SETTLE: settle,
+            **_looks(page), pipeline.Step.SETTLE: settle,
         }, kernel=kernel, turnstile_is_a_challenge=self.presses_checkbox_unaided)
         if found is pipeline.Verdict.DENIED:
             return "denied", False

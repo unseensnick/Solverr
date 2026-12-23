@@ -23,7 +23,8 @@ import logging
 from enum import Enum, auto
 
 from detection import (ACCESS_DENIED_SELECTORS, ACCESS_DENIED_TITLES,
-                       CHALLENGE_SELECTORS, CHALLENGE_TITLES, TURNSTILE_SELECTORS)
+                       CHALLENGE_SELECTORS, CHALLENGE_TITLES,
+                       INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS)
 
 BLOCKED_MESSAGE = ('Cloudflare has blocked this request. '
                    'Probably your IP is banned for this site, check in your web browser.')
@@ -40,6 +41,7 @@ class Look(Enum):
     """Something only the engine can see. The order they appear in is the rule."""
     TITLE = auto()
     SELECTOR = auto()   # carries the selector to test, answers True or False
+    REDIRECTED = auto()  # whether the submitted form was answered with a redirect
 
 
 class Verdict(Enum):
@@ -48,7 +50,7 @@ class Verdict(Enum):
     NONE = auto()
 
 
-def approach(req):
+def approach(req, method: str):
     """Load the page, with any cookies the caller supplied applied to it.
 
     Cookies force a second navigation. They can only be set against an origin,
@@ -56,8 +58,15 @@ def approach(req):
     it fetched to get there was fetched without them. Skipping the reload leaves
     the caller's cookies set but unused, which looks like they were ignored.
 
+    A POST is the exception: every navigation submits the form, so its cookies
+    go in first and it loads once.
+
     Driven by `run` or `run_async` below rather than called directly.
     """
+    if req.cookies and method == "POST":
+        yield Step.SET_COOKIES, req.cookies
+        yield Step.NAVIGATE, None
+        return
     yield Step.NAVIGATE, None
     if req.cookies:
         logging.debug("Setting cookies...")
@@ -118,6 +127,28 @@ def settled_verdict(*, turnstile_is_a_challenge: bool):
         yield Step.SETTLE, None
         found = yield from verdict(turnstile_is_a_challenge=turnstile_is_a_challenge)
     return found
+
+
+def post_delivered(*, found: Verdict):
+    """Whether the site itself may have acted on a POST, given the page's verdict.
+
+    Only a page Cloudflare or DDoS-GUARD put in the way of the POST says it did
+    not. A challenge reached through a redirect stands behind an accepted form,
+    and a page that merely looks like one, or carries its own widget, is the
+    site's answer. Sending the form again in those cases places an order twice.
+
+    Driven by `run` or `run_async` below rather than called directly.
+    """
+    if found is Verdict.NONE or (yield Look.REDIRECTED, None):
+        return True
+    if found is Verdict.DENIED:
+        return False
+    if (yield Look.TITLE, None).lower() in (title.lower() for title in CHALLENGE_TITLES):
+        return False
+    for selector in INTERSTITIAL_SELECTORS:
+        if (yield Look.SELECTOR, selector):
+            return False
+    return True
 
 
 def run(handlers: dict, kernel=None, **kwargs):

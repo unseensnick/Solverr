@@ -170,11 +170,75 @@ class EngineConformanceTest(unittest.TestCase):
                 result = harness.solve(world, method="POST", postData="a=1")
                 self.assertEqual(result.turnstile_token, "0.ALREADY-SOLVED")
 
+    def test_a_post_with_cookies_is_submitted_once_and_after_them(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World()
+                harness.solve(world, method="POST", postData="a=1",
+                              cookies=[{"name": "sid", "value": "1"}])
+                self.assertEqual(world.order, ["cookies", "form"])
+
+    def test_the_form_is_served_from_the_site_s_own_origin(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(url="https://example-site.tld/login?next=1")
+                harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual([address for address, _markup in world.forms],
+                                 ["https://example-site.tld/solverr-form"])
+
+    def test_an_answered_post_is_reported_as_sent(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                harness.solve(World(), method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_blocked_post_is_reported_as_not_sent(self):
+        # Another engine may still get through, and there is nothing to repeat.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                with self.assertRaises(Exception):
+                    harness.solve(World(title="Access denied"), method="POST", postData="a=1")
+                self.assertFalse(harness.request.post_sent)
+
+    def test_a_post_the_site_has_not_answered_yet_is_reported_as_sent(self):
+        # The page that stood in front of the site still shows meanwhile.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                with self.assertRaises(Exception):
+                    harness.solve(World(title="Access denied", unanswered=True),
+                                  method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_post_redirected_to_a_block_page_is_reported_as_sent(self):
+        # The site took the form; only the page it led to is blocked.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Access denied", redirected=True,
+                              final_url="https://example-site.tld/receipt")
+                with self.assertRaises(Exception):
+                    harness.solve(world, method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_form_for_an_http_page_is_sent_to_the_http_address(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(url="http://example-site.tld/login")
+                harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual(['action="http://example-site.tld/login"' in markup
+                                  for _address, markup in world.forms], [True])
+
+    def test_a_post_whose_challenge_cleared_is_reported_as_sent(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                harness.solve(World(title="Just a moment...", challenged_for=8),
+                              method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
     def test_a_post_answered_with_no_page_does_not_return_the_form(self):
         # A 204 or a download leaves the browser on the form that was submitted.
         for harness in HARNESSES:
             with self.subTest(engine=harness.name), self.assertRaises(Exception):
-                harness.solve(World(final_url="data:text/html;charset=utf-8,<form>"),
+                harness.solve(World(final_url="https://example-site.tld/solverr-form"),
                               method="POST", postData="a=1")
 
     def test_a_returned_cookie_never_carries_the_playwright_key(self):

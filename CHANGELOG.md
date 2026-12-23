@@ -6,9 +6,17 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Changes
 
-- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
 - **The stealth engine now needs a proxy that accepts connections to an IP address; with one that does not, set `BROWSER_GEO` and use Chrome.**
+- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
 - **Updating Solverr no longer downloads the stealth browser again when it has not changed, which saves about 300 MB per update.** The first update to this version still downloads everything.
+- **A `+` in `postData` now means a space, as in any submitted form; write a real plus sign as `%2B`.**
+
+### Fixes
+
+- **A `request.post` the site may already have received is never sent again by the other engine; the request fails and says so instead.**
+- **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
+- **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
+- **A form field named `submit` is now sent.**
 
 ### Other
 

@@ -1,27 +1,21 @@
 """Browser-free tests for the POST form both engines navigate to.
 
-The form is carried to the browser as a `data:text/html,` URL, so it has two
-escaping jobs at once: survive the URL decode the browser does first, and survive
-the HTML parse that follows. Getting either wrong is silent, and the failure only
-shows up in what the target server received.
-
-Every test here therefore does what the browser does, in that order, and then
-asks what the form would actually send. Reading the markup as written instead
-hides a target that only breaks once it is decoded.
+The form is markup built from what the caller sent, so each test parses it the way
+the browser does and asks what it would actually submit. Reading the markup as
+written instead hides a value that escapes its attribute.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_postform
 """
 import unittest
 from html.parser import HTMLParser
-from urllib.parse import unquote
 
-from postform import build_post_html
+from postform import build_post_html, form_url, is_form_page
 
 URL = "https://example-site.tld/login"
 
 
 class _Form(HTMLParser):
-    """The form as the browser would have it, after decoding and parsing."""
+    """The form as the browser would have it, after parsing."""
 
     def __init__(self):
         super().__init__()
@@ -41,8 +35,7 @@ class _Form(HTMLParser):
 
 def submitted(url: str, post_data: str) -> _Form:
     form = _Form()
-    # The browser URL-decodes the whole data: document, then parses it.
-    form.feed(unquote(build_post_html(url, post_data)))
+    form.feed(build_post_html(url, post_data))
     return form
 
 
@@ -51,12 +44,12 @@ class ActionAttribute(unittest.TestCase):
     def test_an_ordinary_url_reaches_the_action_unchanged(self):
         self.assertEqual(submitted(URL, "a=1").action, URL)
 
-    def test_a_percent_in_the_url_survives_the_data_url_decode(self):
+    def test_a_percent_in_the_url_is_left_alone(self):
         # An already-encoded path: the target expects the %20 to reach it.
         url = "https://example-site.tld/a%20b"
         self.assertEqual(submitted(url, "a=1").action, url)
 
-    def test_a_hash_in_the_url_cannot_truncate_the_document(self):
+    def test_a_hash_in_the_url_leaves_the_fields_alone(self):
         self.assertEqual(submitted(URL + "#frag", "a=1").fields, {"a": "1"})
 
     def test_a_quote_in_the_url_cannot_close_the_attribute(self):
@@ -88,17 +81,42 @@ class FieldEncoding(unittest.TestCase):
 
         self.assertEqual(list(form.fields), ['a" onfocus=alert(1) x="'])
 
+    def test_a_plus_sign_is_a_space(self):
+        self.assertEqual(submitted(URL, "q=New+York").fields["q"], "New York")
+
+    def test_an_encoded_plus_sign_stays_one(self):
+        self.assertEqual(submitted(URL, "q=1%2B1").fields["q"], "1+1")
+
     def test_a_plain_value_is_left_readable(self):
         self.assertEqual(submitted(URL, "plain=hello").fields["plain"], "hello")
 
 
 class FormShape(unittest.TestCase):
 
-    def test_the_submit_field_is_dropped(self):
-        self.assertNotIn("submit", submitted(URL, "a=1&submit=Go").fields)
+    def test_a_field_named_submit_is_kept(self):
+        self.assertEqual(submitted(URL, "a=1&submit=Go").fields["submit"], "Go")
+
+    def test_a_field_named_submit_cannot_stop_the_form(self):
+        # Such a field replaces form.submit, so the page must not call that.
+        self.assertIn("HTMLFormElement.prototype.submit.call(", build_post_html(URL, "submit=Go"))
 
     def test_a_valueless_field_becomes_an_empty_one(self):
         self.assertEqual(submitted(URL, "flag").fields["flag"], "")
+
+
+class FormAddress(unittest.TestCase):
+    """The form belongs to the site it posts to, so its cookies and origin apply."""
+
+    def test_it_is_on_the_target_s_own_origin(self):
+        self.assertEqual(form_url("https://example-site.tld:8443/a/b?c=d#e"),
+                         "https://example-site.tld:8443/solverr-form")
+
+    def test_it_leaves_credentials_out(self):
+        self.assertEqual(form_url("https://user:pw@example-site.tld/"),
+                         "https://example-site.tld/solverr-form")
+
+    def test_it_is_told_apart_from_the_site_s_own_pages(self):
+        self.assertEqual([is_form_page(form_url(URL)), is_form_page(URL)], [True, False])
 
 
 if __name__ == "__main__":

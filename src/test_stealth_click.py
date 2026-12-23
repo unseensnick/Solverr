@@ -10,7 +10,7 @@ import asyncio
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pipeline
 from detection import ACCESS_DENIED_TITLES, INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
@@ -18,6 +18,7 @@ import engine_fakes
 from engine_fakes import StealthHarness, World
 from engines import stealth_engine
 from engines.stealth_engine import StealthEngine
+from postform import is_form_page
 
 TOKEN_INPUT = TURNSTILE_SELECTORS[0]
 
@@ -373,9 +374,9 @@ class StuckInterstitial(unittest.IsolatedAsyncioTestCase):
 class ReloadingThePage(unittest.TestCase):
     """The reload the solve hands to the wait, through the whole stealth solve."""
 
-    def solve(self, method="GET", **page):
-        world = World(title="Vent litt ...", challenged_for=10 ** 6,
-                      selectors={INTERSTITIAL_SELECTORS[0]})
+    def solve(self, method="GET", world=None, **page):
+        world = world or World(title="Vent litt ...", challenged_for=10 ** 6,
+                               selectors={INTERSTITIAL_SELECTORS[0]})
         for name, replacement in page.items():
             patcher = patch.object(engine_fakes._PlaywrightPage, name, replacement)
             patcher.start()
@@ -388,7 +389,7 @@ class ReloadingThePage(unittest.TestCase):
 
     def test_a_site_that_answers_before_the_form_settles_is_not_an_error(self):
         async def goto(page, url, **_kwargs):
-            raise Exception("Page.goto: Navigation to \"data:\" is interrupted by another navigation")
+            raise Exception("Page.goto: Navigation is interrupted by another navigation")
 
         with patch.object(engine_fakes._PlaywrightPage, "goto", goto):
             result = StealthHarness().solve(World(), method="POST", postData="a=b")
@@ -409,7 +410,7 @@ class ReloadingThePage(unittest.TestCase):
 
             async def goto(page, _url, **_kwargs):
                 submit.frame = page.main_frame
-                page.world.final_url = "data:text/html;charset=utf-8,<form>"
+                page.world.final_url = "https://example-site.tld/solverr-form"
                 handlers[event](about)
 
             async def wait_for_url(_page, _matches, **_kwargs):
@@ -425,17 +426,46 @@ class ReloadingThePage(unittest.TestCase):
                 StealthHarness().solve(World(), timeout=2.0, method="POST", postData="a=b")
             self.assertIn("without a page", str(caught.exception))
 
-    def test_a_form_that_never_loads_fails_without_quoting_its_fields(self):
-        async def goto(_page, url, timeout=0, **_kwargs):
-            if not timeout:
-                raise AssertionError("the form page was given no time limit")
-            raise stealth_engine.PlaywrightTimeoutError(f'Page.goto: Timeout, navigating to "{url}"')
+    def test_a_form_for_an_https_only_site_is_sent_over_https(self):
+        world = World(url="http://example-site.tld/login", https_only=True)
+        StealthHarness().solve(world, method="POST", postData="a=b")
+        self.assertEqual(['action="https://example-site.tld/login"' in markup
+                          for _address, markup in world.forms], [True])
 
-        with patch.object(engine_fakes._PlaywrightPage, "goto", goto):
-            with self.assertRaises(Exception) as caught:
-                StealthHarness().solve(World(), timeout=1.0, method="POST", postData="pw=hunter2")
-        self.assertEqual("The POST form could not be submitted: TimeoutError", str(caught.exception))
+    def test_a_service_worker_cannot_keep_the_form_from_being_sent(self):
+        world = World(service_worker=True)
+        StealthHarness().solve(world, method="POST", postData="a=100%25+b")
+        self.assertEqual(['value="100% b"' in markup for _address, markup in world.forms], [True])
+
+    def test_an_error_never_quotes_a_form_left_by_an_earlier_request(self):
+        async def goto(_page, _url, **_kwargs):
+            raise Exception('Page.goto: interrupted by another navigation to "data:text/html,<input value=hunter2>"')
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(World())
         self.assertNotIn("hunter2", str(caught.exception))
+
+    def test_a_form_that_cannot_load_fails_without_quoting_its_fields(self):
+        async def goto(_page, url, **_kwargs):
+            if url.startswith("data:"):
+                raise Exception(f'Page.goto: refused "{url}"')
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto), \
+                self.assertRaises(Exception) as caught:
+            StealthHarness().solve(World(), method="POST", postData="pw=hunter2")
+        self.assertNotIn("hunter2", str(caught.exception))
+
+    def test_a_form_that_never_loads_does_not_use_up_the_time_limit(self):
+        limits = []
+
+        async def goto(_page, _url, timeout=0, **_kwargs):
+            limits.append(timeout)
+            raise stealth_engine.PlaywrightTimeoutError("Page.goto: Timeout")
+
+        with patch.object(engine_fakes._PlaywrightPage, "goto", goto), self.assertRaises(Exception):
+            StealthHarness().solve(World(), timeout=60.0, method="POST", postData="a=b")
+        self.assertEqual(limits, [stealth_engine._FORM_LOAD_MS])
 
     def test_a_stuck_solve_navigates_again(self):
         for method in ("GET", "POST"):
@@ -445,6 +475,54 @@ class ReloadingThePage(unittest.TestCase):
                 # Read before the submit lands, the form page passes for a solve.
                 self.assertEqual(world.left_form, len(world.navigations) if method == "POST" else 0)
                 self.assertIn("Challenge still present", message)
+
+    def test_a_form_still_on_its_way_to_the_site_is_not_sent_again(self):
+        world = World(title="Vent litt ...", challenged_for=10 ** 6, unanswered=True,
+                      selectors={INTERSTITIAL_SELECTORS[0]})
+        self.solve("POST", world)
+        self.assertEqual(len(world.forms), 1)
+
+    def test_the_paid_solver_does_not_send_an_answered_form_again(self):
+        # The site's own answer, carrying a widget nobody has solved.
+        world = World(title="Sign in", challenged_for=10 ** 6, selectors=set(TURNSTILE_SELECTORS))
+        with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
+                patch.object(stealth_engine, "ClickSolver") as solver:
+            self.solve("POST", world)
+        self.assertEqual((len(world.forms), solver.called), (1, False))
+
+    def test_the_paid_solver_loads_the_page_a_redirect_led_to(self):
+        world = World(title="Sign in", challenged_for=10 ** 6, selectors=set(TURNSTILE_SELECTORS),
+                      redirected=True, final_url="https://example-site.tld/receipt")
+        solver = MagicMock()
+        solver.return_value.__aenter__ = AsyncMock()
+        solver.return_value.__aexit__ = AsyncMock(return_value=False)
+        with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
+                patch.object(StealthEngine, "_api_solve", AsyncMock()), \
+                patch.object(stealth_engine, "ClickSolver", solver):
+            self.solve("POST", world)
+        self.assertEqual((len(world.forms), solver.called), (1, True))
+
+    def test_a_reload_cut_off_while_its_form_is_out_does_not_reach_the_paid_solver(self):
+        world = World(title="Vent litt ...", challenged_for=10 ** 6,
+                      selectors={INTERSTITIAL_SELECTORS[0]})
+        real = engine_fakes._PlaywrightPage.goto
+
+        async def goto(page, url, **kwargs):
+            if not world.forms:
+                return await real(page, url, **kwargs)
+            await page._serve_form(engine_fakes._Route("document", url))
+            shown = engine_fakes._Response(page)
+            shown.url, shown.request.method = url, "GET"
+            for handler in page._response_handlers:
+                handler(shown)
+            for handler in page._request_handlers:
+                handler(engine_fakes._Response(page).request)
+            await asyncio.Event().wait()
+
+        with patch.object(stealth_engine.config, "api_solver_enabled", lambda: True), \
+                patch.object(stealth_engine, "ClickSolver") as solver:
+            self.solve("POST", world, goto=goto)
+        self.assertFalse(solver.called)
 
     def test_a_form_the_site_already_accepted_is_not_sent_again(self):
         # The POST was answered with a redirect, and only the page it led to is
@@ -457,12 +535,12 @@ class ReloadingThePage(unittest.TestCase):
             await real(page, url, **kwargs)
 
         self.solve(method="POST", goto=goto)
-        self.assertEqual([u.startswith("data:") for u in loaded[:2]], [True, True])
+        self.assertEqual([is_form_page(u) for u in loaded[:2]], [True, True])
         loaded.clear()
-        with patch.object(engine_fakes._Request, "method", "GET"):
-            self.solve(method="POST", goto=goto)
+        self.solve("POST", World(title="Vent litt ...", challenged_for=10 ** 6, redirected=True,
+                                 selectors={INTERSTITIAL_SELECTORS[0]}), goto=goto)
         self.assertGreater(len(loaded), 1)
-        self.assertEqual({u.startswith("data:") for u in loaded[1:]}, {False})
+        self.assertEqual({is_form_page(u) for u in loaded[1:]}, {False})
 
     def test_a_challenge_that_clears_during_the_reload_is_not_an_error(self):
         real = engine_fakes._PlaywrightPage.goto
@@ -480,7 +558,7 @@ class ReloadingThePage(unittest.TestCase):
     def test_a_resubmitted_form_answered_with_no_page_is_not_a_result(self):
         async def wait_for_url(page, _matches, **_kwargs):
             if len(page.world.navigations) > 1:
-                page.world.final_url = "data:text/html;charset=utf-8,<form>"
+                page.world.final_url = "https://example-site.tld/solverr-form"
                 page.world.challenged_for = 0
                 raise Exception("NS_BINDING_ABORTED")
 
@@ -497,15 +575,6 @@ class ReloadingThePage(unittest.TestCase):
         with patch.object(engine_fakes._PlaywrightPage, "wait_for_load_state", wait_for_load_state):
             StealthHarness().solve(World(), method="POST", postData="a=b")
         self.assertEqual(waits[-1], ("domcontentloaded", 0))
-
-    def test_an_error_never_quotes_a_form_left_by_an_earlier_request(self):
-        async def goto(_page, _url, **_kwargs):
-            raise Exception('Page.goto: interrupted by another navigation to "data:text/html,<input value=hunter2>"')
-
-        with patch.object(engine_fakes._PlaywrightPage, "goto", goto), \
-                self.assertRaises(Exception) as caught:
-            StealthHarness().solve(World())
-        self.assertNotIn("hunter2", str(caught.exception))
 
     def test_a_reload_that_fails_is_reported(self):
         # Waiting on would read the browser's own error page as a cleared challenge.

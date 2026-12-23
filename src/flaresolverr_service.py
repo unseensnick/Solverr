@@ -483,6 +483,8 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     order = _engine_plan(req)
     host = _host_of(req)
 
+    # Set by an engine once the site may have acted on this request's form.
+    req.post_sent = False
     last_error = None
     # A result an engine did return, that only looked unsolved. Kept so running
     # out of budget hands it back rather than turning it into an error.
@@ -508,6 +510,11 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             result = engine.solve(req, method, share)
         except Exception as e:
             last_error = e
+            if req.post_sent:
+                # Another engine would submit the form a second time, and an
+                # earlier engine's challenge page would read as "not sent".
+                raise Exception(f"{e} (the POST may have reached the site, "
+                                "so it was not sent again)") from e
             if is_last:
                 if last_result is not None:
                     # An earlier engine did return a page, it just looked
@@ -523,7 +530,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             continue
 
         challenged = _looks_challenged(result)
-        if not is_last and challenged:
+        if not is_last and challenged and not req.post_sent:
             last_error = Exception(f"Engine '{engine.name}' returned an unsolved challenge page")
             last_result = result
             logging.info("Engine '%s' returned an unsolved challenge page; falling back to '%s'...",
@@ -531,7 +538,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             continue
 
         if challenged:
-            # The last engine, with nothing left to fall back to. The page goes
+            # The last engine, or a POST that must not be repeated. The page goes
             # back to the caller, but it is not a clearance, so the memory must
             # not learn this engine for the host: doing so sent every later
             # request to the engine that failed.

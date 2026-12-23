@@ -23,6 +23,8 @@ Solverr has two browsers inside it, called engines:
 
 Each request starts on one engine. If that engine fails (the site blocks it, or the time limit runs out), or it returns a page that still looks like an unsolved challenge, Solverr tries the other engine. It also remembers which engine cleared each website and starts there next time.
 
+A `request.post` only moves to the other engine while a challenge or a block still stands between the form and the site. Once the site may have received the form, Solverr does not send it again.
+
 The order for a normal request is:
 
 ```

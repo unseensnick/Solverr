@@ -10,19 +10,22 @@ Chrome, Playwright cookies for stealth. That difference is deliberate, because
 agreeing on the returned dialect is one of the rules being pinned.
 """
 import asyncio
+import base64
 import fnmatch
 import json
 from dataclasses import dataclass, field
 from unittest.mock import patch
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from selenium.common import NoSuchElementException, StaleElementReferenceException
 from selenium.webdriver.common.by import By
+from websockets.exceptions import ConnectionClosedOK
 
 from detection import TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.chrome_engine import _PAGE_STATE_SCRIPT, _SETTLE_POLL_SECONDS, ChromeEngine
 from engines.stealth_engine import StealthEngine
+from postform import is_form_page
 
 # A cookie as the site would set it, before either browser's dialect is applied.
 Cookie = tuple  # (name, value, expiry_epoch_or_None)
@@ -92,6 +95,8 @@ class World:
     # Extra pages the engine opened (the throwaway solver page), and whether it
     # closed them again: one left open leaks into a session's context.
     extra_pages: list = field(default_factory=list)
+    # What the site saw, in order: "cookies" set, or a "form" submitted.
+    order: list = field(default_factory=list)
     # What the engine actually handed its browser, so a refused cookie shows up.
     cookies_set: list = field(default_factory=list)
     # (url, html) a site's own script guard moves to once the page has had time
@@ -102,6 +107,17 @@ class World:
     unreachable: bool = False
     # The navigation settles without an error, on the browser's own error page.
     error_page: bool = False
+    # Each POST form the browser was served, as (address, markup).
+    forms: list = field(default_factory=list)
+    # The site answered the POST with a redirect, followed with a GET.
+    redirected: bool = False
+    # A cleared challenge sent the form on, and the site has not answered yet.
+    unanswered: bool = False
+    # The browser knows the site to be https-only and redirects itself there,
+    # where a route on the first address is never asked (stealth only).
+    https_only: bool = False
+    # The site's service worker answers for the form's address (stealth only).
+    service_worker: bool = False
     # Times the stealth engine waited for a POST's form page to be left behind.
     left_form: int = 0
 
@@ -194,6 +210,10 @@ class _SeleniumDriver:
     def add_cookie(self, cookie):
         # Selenium accepts a bare cookie and anchors it to the current page.
         self._world.cookies_set.append(cookie)
+        self._world.order.append("cookies")
+
+    capabilities = {"goog:chromeOptions": {"debuggerAddress": "127.0.0.1:1"}}
+    current_window_handle = "page"
 
     def execute_script(self, script):
         if script == _PAGE_STATE_SCRIPT:
@@ -205,6 +225,10 @@ class _SeleniumDriver:
         return None
 
     def execute_cdp_cmd(self, cmd, params):
+        if cmd == "Network.setCookie":
+            self._world.cookies_set.append(params)
+            self._world.order.append("cookies")
+            return {"success": True}
         if cmd == "Network.setBlockedURLs":
             patterns = params.get("urls") or []
             self._world.blocked_kinds = {
@@ -267,6 +291,60 @@ class _SeleniumDriver:
         return out
 
 
+class _DevTools:
+    """Chrome's DevTools connection, as a POST uses it: serve a form, see it leave."""
+
+    def __init__(self, world: World):
+        self._world = world
+        self._events = []
+
+    def _emit(self, method, **params):
+        self._events.append(json.dumps({"method": method, "params": params}))
+
+    def _pause(self, url):
+        self._emit("Fetch.requestPaused", requestId="1", frameId="main", request={"url": url})
+
+    def send(self, message):
+        command = json.loads(message)
+        params = command["params"]
+        if command["method"] == "Page.navigate":
+            self._address = params["url"]
+            # Chrome tries https first for an http page.
+            self._pause(self._address.replace("http://", "https://"))
+        elif command["method"] == "Fetch.failRequest":
+            self._pause(self._address)
+        elif command["method"] == "Fetch.fulfillRequest":
+            self._world.forms.append((self._address, base64.b64decode(params["body"]).decode()))
+            self._world.order.append("form")
+            self._world.navigations.append(1)
+            self._emit("Page.frameNavigated", frame={"url": self._address})
+            self._emit("Network.requestWillBeSent", type="Document", frameId="main",
+                       request={"url": self._world.url, "method": "POST"})
+            if self._world.redirected:
+                self._emit("Network.requestWillBeSent", type="Document", frameId="main",
+                           request={"url": self._world.final_url, "method": "GET"})
+            answer = self._world.final_url or self._world.url
+            if not is_form_page(answer) and not self._world.unanswered:
+                self._emit("Network.responseReceived", type="Document", frameId="main")
+            if is_form_page(answer):
+                self._emit("Network.loadingFailed", type="Document")
+            else:
+                self._emit("Page.frameNavigated", frame={"url": answer})
+
+    def recv(self, timeout=None):
+        if not self._events:
+            raise TimeoutError
+        return self._events.pop(0)
+
+    def __iter__(self):
+        while self._events:
+            yield self._events.pop(0)
+        raise ConnectionClosedOK(None, None)
+
+    def close(self):
+        pass
+
+
 class ChromeHarness:
     name = "chrome"
 
@@ -283,9 +361,12 @@ class ChromeHarness:
                 driver.waited = True
 
         import utils
+        self.request = req
         with patch('engines.chrome_engine.time.sleep', side_effect=_slept), \
+                patch('engines.chrome_engine.connect', lambda *_a, **_k: _DevTools(world)), \
+                patch('engines.chrome_engine._NO_PAGE_SECONDS', 0), \
                 patch.object(utils, 'get_user_agent', return_value=world.user_agent):
-            return ChromeEngine(sessions=None)._evil_logic(req, driver, method, timeout)
+            return ChromeEngine(sessions=None)._solve_page(req, driver, method, timeout)
 
 
 # ---- Stealth ---------------------------------------------------------------
@@ -331,6 +412,7 @@ class _PlaywrightContext:
                 # own path, so passing both is refused, batch and all.
                 raise ValueError("Cookie should have either url or domain/path")
             self._page.world.cookies_set.append(cookie)
+            self._page.world.order.append("cookies")
 
 
 class _PlaywrightPage:
@@ -342,6 +424,8 @@ class _PlaywrightPage:
         self.context = _PlaywrightContext(self)
         self.main_frame = object()
         self._response_handlers = []
+        self._request_handlers = []
+        self._serve_form = None
 
     @property
     def url(self):
@@ -363,12 +447,28 @@ class _PlaywrightPage:
 
     async def goto(self, url, **_k):
         self.world.navigations.append(1)
+        if is_form_page(url) and self.world.service_worker:
+            if url.startswith("data:"):
+                self.world.forms.append((url, unquote(url)))
+        elif self.world.https_only and url.startswith("http://"):
+            self.world.final_url = "https://example-site.tld/elsewhere"
+            return
+        elif is_form_page(url):
+            route = _Route("document", url)
+            await self._serve_form(route)
+            self.world.forms.append((url, route.body))
+            self.world.order.append("form")
+            if self.world.https_only:
+                self.world.final_url = None
         if self.world.unreachable:
-            if str(url).startswith("data:"):
+            if is_form_page(url):
                 return  # the form page loads; it is the submit after it that fails
             raise Exception("Page.goto: NS_ERROR_UNKNOWN_HOST")
         for handler in self._response_handlers:
             handler(_Response(self))
+            if self.world.unanswered:
+                for follow in self._request_handlers:
+                    follow(_Response(self).request)
             # A subresource on the same page: another response, from a frame
             # that is not the main one, so an engine that keeps the last
             # response it saw reports this instead of the page.
@@ -376,8 +476,8 @@ class _PlaywrightPage:
                               headers={"content-type": "text/html", "cf-ray": "iframe"}))
 
     async def wait_for_url(self, matches, **_k):
-        """The auto-submitting form leaves its data: page for the target."""
-        assert not matches("data:text/html,form")
+        """The auto-submitting form leaves its own page for the target."""
+        assert not matches("https://example-site.tld/solverr-form")
         if not matches(self.url):
             raise Exception("NS_BINDING_ABORTED")  # answered with nothing to show
         self.world.left_form += 1
@@ -396,7 +496,10 @@ class _PlaywrightPage:
     async def close(self):
         self.closed = True
 
-    async def route(self, _pattern, handler):
+    async def route(self, pattern, handler):
+        if pattern is is_form_page:
+            self._serve_form = handler
+            return
         # Ask the engine's own handler about one fetch of each kind, which is
         # what the browser would do.
         for kind, url in SAMPLE_RESOURCES.items():
@@ -414,6 +517,8 @@ class _PlaywrightPage:
     def on(self, event, handler):
         if event == "response":
             self._response_handlers.append(handler)
+        elif event == "request":
+            self._request_handlers.append(handler)
 
     def remove_listener(self, _event, handler):
         if handler in self._response_handlers:
@@ -451,6 +556,9 @@ class _Route:
     async def continue_(self):
         pass
 
+    async def fulfill(self, body=None, **_k):
+        self.body = body
+
 
 class _RouteRequest:
     def __init__(self, kind, url):
@@ -459,11 +567,11 @@ class _RouteRequest:
 
 
 class _Request:
-    # The last document of a POST solve, unless a redirect turned it into a GET.
-    method = "POST"
-
     def __init__(self, page, navigation=True):
         self.headers = {"user-agent": page.world.user_agent}
+        self.frame = page.main_frame
+        # The last document of a POST solve, unless a redirect turned it into a GET.
+        self.method = "GET" if page.world.redirected else "POST"
         self._navigation = navigation
 
     def is_navigation_request(self):
@@ -476,6 +584,7 @@ class _Response:
     def __init__(self, page, frame=None, navigation=True, headers=None):
         self.request = _Request(page, navigation)
         self.frame = page.main_frame if frame is None else frame
+        self.url = page.url
         self.headers = dict(page.world.response_headers if headers is None else headers)
 
 
@@ -493,6 +602,7 @@ class StealthHarness:
     def solve(self, world: World, timeout: float = 60.0, method: str = "GET", **fields):
         ctx = _StealthCtx(world)
         req = V1RequestBase(dict({"url": world.url, "disableMedia": False}, **fields))
+        self.request = req
         # __new__ rather than __init__: the constructor starts the background
         # event loop thread, and nothing on this path touches it.
         engine = StealthEngine.__new__(StealthEngine)
