@@ -4,6 +4,10 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+### Fixes
+
+- **An image you build yourself starts again with Debian's current Chromium.**
+
 ## [1.9.2]
 
 ### Fixes
