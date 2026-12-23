@@ -84,11 +84,11 @@ On a Debian host, the browsers may fail to start when the host's `libseccomp2` i
 
 ## Run from source
 
-For development, or for an architecture the image does not cover. You need [uv](https://docs.astral.sh/uv/) and Python 3.14 (the version the image runs), plus a browser for each engine you want:
+For development, or for an architecture the image does not cover. You need [uv](https://docs.astral.sh/uv/) and Python 3.15 (the version the image runs), plus a browser for each engine you want:
 
 ```bash
 # create the environment and install the Python packages
-uv venv --python 3.14
+uv venv --python 3.15
 uv pip install -r requirements.txt
 
 # Chrome engine: install Chrome or Chromium yourself (and Xvfb on Linux)
