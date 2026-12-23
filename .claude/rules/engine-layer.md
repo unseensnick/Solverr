@@ -1,5 +1,9 @@
 ---
-alwaysApply: true
+paths:
+  - "src/**"
+  - "docs/dev/**"
+  - "requirements.txt"
+  - "Dockerfile"
 ---
 
 # The engine layer

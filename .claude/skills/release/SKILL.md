@@ -10,7 +10,7 @@ allowed-tools:
   - Bash(docker manifest inspect *)
 ---
 
-Cut a release. The mechanical steps are in [.claude/rules/workflow.md](../../rules/workflow.md) "Cutting a release"; this skill adds the decision, the preflight, and the verification that the ritual alone does not cover.
+Cut a release. The mechanical steps are in [docs/dev/release.md](../../../docs/dev/release.md); this skill adds the decision, the preflight, and the verification that the ritual alone does not cover.
 
 **Tagging is publication.** The tag push triggers `release-docker.yml` and `release.yml`, which build the multi-arch image and create the public GitHub Release. Confirm with the owner before pushing, every time, even when they asked for a release.
 
