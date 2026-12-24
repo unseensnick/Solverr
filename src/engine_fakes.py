@@ -85,10 +85,13 @@ class World:
     looks: list = field(default_factory=list)
     # One entry per navigation, so the cookie-reload rule is observable.
     navigations: list = field(default_factory=list)
-    # (state, timeout_ms) per post-solve settle wait, so a wait that ignores
-    # what is left of the share is observable.
+    # Looks for the root element that find none: the moment between two pages
+    # (Chrome only).
+    rootless_looks: int = 0
     # The time limit of each page load, in seconds.
     load_limits: list = field(default_factory=list)
+    # (state, timeout_ms) per post-solve settle wait, so a wait that ignores
+    # what is left of the share is observable.
     settle_waits: list = field(default_factory=list)
     # Resource kinds the engine stopped the browser fetching, so disableMedia
     # meaning two different things is observable.
@@ -306,6 +309,9 @@ class _SeleniumDriver:
         # Selenium's presence_of_element_located calls this, not find_elements,
         # and signals absence by raising rather than returning nothing.
         if by == By.TAG_NAME and value == "html":
+            if self._world.rootless_looks:
+                self._world.rootless_looks -= 1
+                raise NoSuchElementException(value)
             return _HtmlElement()
         if by == By.CSS_SELECTOR and self._world.carries_token(value):
             return _InputElement(self._world.read_token())

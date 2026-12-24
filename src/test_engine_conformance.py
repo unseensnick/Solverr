@@ -340,6 +340,27 @@ class EngineConformanceTest(unittest.TestCase):
                                   timeout=9.0, waitInSeconds=6)
                 self.assertLess(time.monotonic() - started, 6)
 
+    def test_a_challenge_that_comes_back_is_not_taken_for_solved(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2)
+                world.on_clear = lambda: setattr(world, "challenged_for", len(world.looks) + 4)
+                harness.solve(world)
+                self.assertGreater(len(world.looks), world.challenged_for)
+
+    def test_a_solve_survives_the_moment_between_two_pages(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2, rootless_looks=1)
+                self.assertEqual(harness.solve(world).message, "Challenge solved!")
+
+    def test_a_page_behind_a_challenge_gets_time_to_finish(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2,
+                              moves_to=("https://example-site.tld/guarded", "<p>guarded</p>"))
+                self.assertEqual(harness.solve(world).response, "<p>guarded</p>")
+
     def test_a_page_load_ends_in_time_for_the_wait_that_was_asked_for(self):
         for harness in HARNESSES:
             with self.subTest(engine=harness.name):

@@ -239,6 +239,17 @@ class ExtensionLoadTest(unittest.TestCase):
         self.launch(lambda options=None, **kwargs: driver.opened(options))
         self.assertIn('--proxy-server=http://p:1', driver.arguments)
 
+    def test_the_browser_does_not_hold_the_engine_until_every_image_has_loaded(self):
+        seen = []
+
+        def chrome(options=None, **_kwargs):
+            seen.append(options.to_capabilities()["pageLoadStrategy"])
+            raise RuntimeError("not launching a browser in a test")
+
+        with self.assertRaises(RuntimeError):
+            self.launch(chrome)
+        self.assertEqual(seen, ["eager"])
+
     def test_webrtc_may_not_go_around_the_proxy(self):
         plain = {"url": "http://p:1"}
         for proxy in (plain, {**plain, "username": "u", "password": "p"}):

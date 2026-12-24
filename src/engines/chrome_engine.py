@@ -56,15 +56,15 @@ from postform import (FORM_CONTENT_TYPE, FORM_PATH, build_post_html, form_url, i
 _TURNSTILE_SELECTOR = ", ".join(TURNSTILE_SELECTORS)
 
 # How long to let a Turnstile widget appear before deciding the page has none.
-# driver.get() returns at readyState complete, but a widget injected by
+# driver.get() returns once the document is parsed, but a widget injected by
 # Cloudflare's api.js lands after that: measured 2026-08-25 over four samples,
-# the token input showed up 0.01s to 0.92s after get() returned. Five seconds is
+# the token input showed up 0.01s to 0.92s after the page had loaded. Five seconds is
 # the same grace the stealth engine gives it through its networkidle settle
 # (_NETWORKIDLE_MS), and only a request that asked for tabs_till_verify can wait
 # it out on a page that turns out to have no widget at all.
 _WIDGET_RENDER_SECONDS = 5
 
-# The settle after a clean first look. Chrome has no networkidle, so a page
+# The settle after a clean look. Chrome has no networkidle, so a page
 # counts as settled once the same state reads back on _SETTLE_QUIET_POLLS polls
 # in a row: 0.5s, Playwright's own networkidle window. The cap is the stealth
 # engine's _NETWORKIDLE_MS. Counted in polls rather than clock time so a
@@ -82,6 +82,8 @@ _PAGE_STATE_SCRIPT = ("return [location.href, document.readyState, performance.t
 _FORM_LOAD_SECONDS = 10.0
 # How long a POST that was answered without a page may still turn into one.
 _NO_PAGE_SECONDS = 2.0
+# How long there may be no page at all while one replaces another.
+_BETWEEN_PAGES_SECONDS = 2.0
 # How long to wait for the last of what a page did before it was left.
 _CATCH_UP_SECONDS = 2.0
 # WebDriver's own limit on a page load, for a request that needs no shorter one.
@@ -309,15 +311,13 @@ class ChromeEngine(Engine):
                 form.held_by = None if delivered else looked_at
 
         note_delivery(found)
-        # After the verdict, because the settle may have moved the page: the
-        # redirect wait below watches this element go stale.
-        html_element = driver.find_element(By.TAG_NAME, "html")
-
         if found is pipeline.Verdict.DENIED:
             raise pipeline.Blocked()
         challenge_found = found is pipeline.Verdict.CHALLENGE
         if challenge_found:
             logging.info("Challenge detected. Found: " + str(reason))
+            # The redirect wait below watches this element go stale.
+            html_element = _root_element(driver)
 
         # Read once per request rather than per wait: the whole solve runs under
         # func_timeout(maxTimeout), so a larger value only slows the retry
@@ -340,6 +340,14 @@ class ChromeEngine(Engine):
                             presence_of_element_located((By.CSS_SELECTOR, selector)))
 
                     # all elements not found
+                    # Looked at again once the page has settled, as the stealth
+                    # engine does: between two rounds of a challenge there is
+                    # neither title nor markup.
+                    _settle(driver, solve_deadline)
+                    if pipeline.run(looks, kernel=pipeline.verdict,
+                                    turnstile_is_a_challenge=self.presses_checkbox_unaided
+                                    )[0] is pipeline.Verdict.CHALLENGE:
+                        raise TimeoutException("the challenge came back")
                     # Cloudflare passes a held POST on once its challenge clears.
                     note_delivery(pipeline.Verdict.NONE)
                     break
@@ -357,7 +365,7 @@ class ChromeEngine(Engine):
                     click_verify(driver)
 
                     # update the html (cloudflare reloads the page every 5 s)
-                    html_element = driver.find_element(By.TAG_NAME, "html")
+                    html_element = _root_element(driver)
 
             # waits until cloudflare redirection ends
             logging.debug("Waiting for redirect")
@@ -465,6 +473,12 @@ def _raise_on_error_page(driver: WebDriver) -> None:
         # The page's script names other codes too, so only the one it shows counts.
         code = re.search(r"errorCode\W+(ERR_[A-Z_]+)", driver.page_source or "")
         raise Exception(f"Navigation failed: {'net::' + code.group(1) if code else 'Chrome error page'}")
+
+
+def _root_element(driver: WebDriver):
+    """The page's html element, waited for: there is none between two pages."""
+    return WebDriverWait(driver, _BETWEEN_PAGES_SECONDS).until(
+        presence_of_element_located((By.TAG_NAME, "html")))
 
 
 def _settle(driver: WebDriver, deadline: float) -> None:

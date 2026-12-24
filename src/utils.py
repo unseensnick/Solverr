@@ -174,6 +174,12 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
 
     # undetected_chromedriver
     options = uc.ChromeOptions()
+    # By default chromedriver holds back every command until each image has
+    # loaded. Measured on a challenged site: its page was ready 0.3 s after the
+    # challenge cleared, and one advert image held the driver for 2 to 10 s, now
+    # and then past the request's whole share. The engine waits for the rest of
+    # a page itself, for a limited time.
+    options.page_load_strategy = 'eager'
     options.add_argument('--no-sandbox')
     options.add_argument('--window-size=1920,1080')
     options.add_argument('--disable-search-engine-choice-screen')
