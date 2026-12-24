@@ -9,7 +9,7 @@ Review code changes by delegating to specialist agents in parallel and synthesiz
 
 ## Running this as Codex
 
-Where this skill names an `Agent` call, use the matching reviewer role in `.codex/agents/`, and start the reviewers before waiting for their results.
+Use the matching reviewer roles in `.codex/agents/`. Pass the selected diff or file scope to each reviewer.
 
 ## Verbosity
 
@@ -18,7 +18,7 @@ Check `$ARGUMENTS` for the word `verbose`. Strip it from the argument string bef
 - **Default**: terse output. Each finding is one line (`file:line: issue (fix: hint)`). Synthesis report stays compact.
 - **`verbose`**: full breakdown. Each finding gets the multi-field block (Severity, Confidence, etc.). Synthesis report uses the full template.
 
-When dispatching reviewers in Step 3, include the word `verbose` in each `Agent` call's prompt only if the user asked for it. Otherwise omit; the reviewers default to terse.
+When dispatching reviewers in Step 3, include the word `verbose` in each reviewer's prompt only if the user asked for it. Otherwise omit; the reviewers default to terse.
 
 ## Step 1: Determine Scope
 
@@ -60,9 +60,8 @@ Decide which reviewers apply by reading the diff content, not just file paths. E
 | `performance-reviewer` | The engines, sessions and the reaper, `budget.py`, the stealth event loop, locks, the passthrough cache. Skip for pure-docs, config-only, or static-asset diffs. |
 | `doc-reviewer` | `.md` changes, significant docstring or comment changes. |
 
-**Dispatch all applicable reviewers in PARALLEL.** Send one message that contains one `Agent` tool call per applicable reviewer (use `subagent_type` matching the reviewer name). Do NOT invoke them sequentially. Parallel dispatch cuts wall-clock time from N times the slowest review to roughly the slowest single review, with no extra token cost.
+Use `spawn_agent` in batches that fit available slots. If delegation is unavailable, use separate checklist passes and disclose the shared context.
 
-If only one reviewer applies (a pure-docs diff, for example), a single `Agent` call is fine. Skip the parallel pattern when there's nothing to parallelize.
 
 While the reviewers run, you can read the PR description, recent CI logs, or open comments to enrich the synthesis in Step 4. Don't wait idly.
 

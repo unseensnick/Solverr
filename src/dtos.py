@@ -81,8 +81,11 @@ _TYPE_OVERRIDES = {
     # FlareSolverr only warns and ignores it. Legacy clients such as Prowlarr
     # still send an object here (its HeadersPost), which the `list` annotation
     # above would reject outright. Exempt it rather than break a client that
-    # isn't wrong.
+    # isn't wrong. The other parameters removed with it are ignored the same way.
     'headers': None,
+    'userAgent': None,
+    'returnRawHtml': None,
+    'download': None,
 }
 
 _TYPE_NAMES = {
@@ -136,6 +139,27 @@ def validate_request_types(req: 'V1RequestBase') -> None:
     for cookie in (req.cookies or []):
         if not isinstance(cookie, dict):
             raise Exception("Request parameter 'cookies' must be a list of objects.")
+        # Neither engine can set these, and the value is left out of the message
+        # because the message is logged.
+        if not all(isinstance(cookie.get(key), str) for key in ("name", "value")):
+            raise Exception("Each of the 'cookies' must have a 'name' and a 'value', both strings.")
+        if cookie.get("sameSite") not in (None, "Strict", "Lax", "None"):
+            raise Exception("The 'sameSite' of a cookie must be 'Strict', 'Lax' or 'None'.")
+        for key in ("sameSite", "expires", "expiry"):
+            # A null is an attribute left out, which Chrome's driver does not accept.
+            if cookie.get(key) is None:
+                cookie.pop(key, None)
+        for key in {"expires", "expiry"} & cookie.keys():
+            try:
+                # Whole seconds, because Chrome's driver refuses a fraction.
+                cookie[key] = int(float(cookie[key]))
+            except (TypeError, ValueError, OverflowError):
+                raise Exception("The '%s' of a cookie must be a time in seconds." % key) from None
+        # One spelling from here on, or each engine picks its own.
+        if "expires" in cookie:
+            cookie["expiry"] = cookie.pop("expires")
+        if cookie.get("expiry") == -1:
+            del cookie["expiry"]  # how Playwright writes a session cookie
 
     unknown = sorted(set(req.__dict__) - set(V1RequestBase.__annotations__))
     if unknown:

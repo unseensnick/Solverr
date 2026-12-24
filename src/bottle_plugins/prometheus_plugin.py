@@ -1,14 +1,15 @@
 import logging
-import os
 import threading
 import urllib.parse
 
-from bottle import request
-from dtos import V1RequestBase, V1ResponseBase
+from bottle import HTTPError, request
+
+import config
+from dtos import V1ResponseBase
 from metrics import start_metrics_http_server, REQUEST_COUNTER, REQUEST_DURATION
 
-PROMETHEUS_ENABLED = os.environ.get('PROMETHEUS_ENABLED', 'false').lower() == 'true'
-PROMETHEUS_PORT = int(os.environ.get('PROMETHEUS_PORT', 8192))
+PROMETHEUS_ENABLED = config.env_bool('PROMETHEUS_ENABLED', False)
+PROMETHEUS_PORT = config.env_int('PROMETHEUS_PORT', 8192)
 
 
 # Prometheus holds one time series per distinct label value for the life of the
@@ -38,7 +39,10 @@ def parse_domain_url(url) -> str:
     and _UNKNOWN_DOMAIN when the URL carries no hostname, which would otherwise
     label a series "None".
     """
-    hostname = urllib.parse.urlparse(url).hostname if url else None
+    try:
+        hostname = urllib.parse.urlparse(url).hostname
+    except (AttributeError, TypeError, ValueError):
+        hostname = None  # a refused request can carry any value here
     if not hostname:
         return _UNKNOWN_DOMAIN
     with _domains_lock:
@@ -53,6 +57,15 @@ def parse_domain_url(url) -> str:
 def setup():
     if PROMETHEUS_ENABLED:
         start_metrics_http_server(PROMETHEUS_PORT)
+
+
+def _sent() -> dict:
+    """The request body, empty when it was not a JSON object."""
+    try:
+        body = request.json
+    except HTTPError:
+        body = None
+    return body if isinstance(body, dict) else {}
 
 
 def prometheus_plugin(callback):
@@ -77,15 +90,12 @@ def prometheus_plugin(callback):
         if res.startTimestamp is None or res.endTimestamp is None:
             # skip management and healthcheck endpoints
             return
+        sent = _sent()
+        if str(sent.get("cmd")).startswith("sessions."):
+            return  # opens or closes a browser, asks no website anything
 
-        domain = _UNKNOWN_DOMAIN
-        if res.solution and res.solution.url:
-            domain = parse_domain_url(res.solution.url)
-        else:
-            # timeout error
-            req = V1RequestBase(request.json)
-            if req.url:
-                domain = parse_domain_url(req.url)
+        # Without a solution the request failed, so its own URL has to do.
+        domain = parse_domain_url(res.solution.url if res.solution else sent.get("url"))
 
         run_time = (res.endTimestamp - res.startTimestamp) / 1000
         REQUEST_DURATION.labels(domain=domain).observe(run_time)

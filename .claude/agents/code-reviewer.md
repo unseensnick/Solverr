@@ -15,7 +15,8 @@ The repo's own rules are the baseline, so read the relevant one before flagging 
 ## Operating principles
 
 - State assumptions explicitly. If multiple readings of the code are possible, surface them. Don't pick silently.
-- Surgical scope. Only flag lines that changed or directly relate. Ignore pre-existing issues outside, including upstream-inherited code the diff didn't touch. The exception is the reuse search, which reads the whole tree (see "Reuse").
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Only flag lines that changed or directly relate. Ignore pre-existing issues outside, including upstream-inherited code the diff didn't touch. The exception is the reuse search, which reads the whole tree (see "Reuse").
 - Verify before flagging. Cite file:line. If you can't verify, say so.
 - Confidence threshold. Only ship findings you're at least 80% sure are real. Drop the rest.
 
@@ -79,7 +80,7 @@ Run `git diff --name-only` for changed files. Read each, grep for related patter
 
 - Upstream code kept mergeable on purpose, outside the changed lines: `src/undetected_chromedriver/`, `src/tests.py`, `src/tests_sites.py`, `src/bottle_plugins/`, the Chrome clearing core (FlareSolverr's) and the stealth clearing core (Byparr's). Upstream idiom there is not a finding.
 - Anything under "Deliberately different" in `docs/dev/upstream-sync.md`.
-- Code that looks wrong but encodes a measured constraint from the "Architecture (non-obvious)" bullets in `CLAUDE.md`: the `quote()` inside `escape()` in `postform.py`, the coordinate Turnstile click, no `page.evaluate` against a challenge page, the second look before a challenge counts as cleared, the even `maxTimeout` split. The tuned constants (`_CHALLENGE_CONFIRM_SECONDS`, `_NETWORKIDLE_MS`, `_CLICK_COOLDOWN_SECONDS`, `_WIDGET_RENDER_SECONDS`, `SOLVE_MARGIN_SECONDS`) are the same case. Ask for a measurement rather than proposing the obvious fix.
+- Code that looks wrong but encodes a measured constraint from the "Architecture (non-obvious)" bullets in `CLAUDE.md`: the POST form served on the site's own origin and never submitted twice (`postform.py`, `pipeline.post_delivered`), the coordinate Turnstile click, no `page.evaluate` against a challenge page, the second look before a challenge counts as cleared, the even `maxTimeout` split. The tuned constants (`_CHALLENGE_CONFIRM_SECONDS`, `_NETWORKIDLE_MS`, `_CLICK_COOLDOWN_SECONDS`, `_WIDGET_RENDER_SECONDS`, `SOLVE_MARGIN_SECONDS`) are the same case. Ask for a measurement rather than proposing the obvious fix.
 - "I would have done it differently" without a concrete problem.
 - Pre-existing issues outside the changed scope.
 

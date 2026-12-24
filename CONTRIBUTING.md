@@ -74,7 +74,7 @@ The user docs are `README.md` (what Solverr is and the quick start) and the guid
 
 ## Upstream code
 
-Solverr still takes changes from both of its upstreams, [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) and [Byparr](https://github.com/ThePhaseless/Byparr). [docs/dev/upstream-sync.md](docs/dev/upstream-sync.md) records what has been taken and what is deliberately different; read it before porting something or calling a difference a bug. Some files are kept byte-identical to FlareSolverr so they stay mergeable, and should not be edited: `src/undetected_chromedriver/`, `src/tests.py`, `src/tests_sites.py`, `src/bottle_plugins/`, and `html_samples/`.
+Solverr still takes changes from both of its upstreams, [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) and [Byparr](https://github.com/ThePhaseless/Byparr). [docs/dev/upstream-sync.md](docs/dev/upstream-sync.md) records what has been taken and what is deliberately different; read it before porting something or calling a difference a bug. Some files are kept byte-identical to FlareSolverr so they stay mergeable, and should not be edited: `src/undetected_chromedriver/`, `src/tests.py`, `src/tests_sites.py`, and `html_samples/`. `src/bottle_plugins/` follows FlareSolverr with small differences, so keep changes there small.
 
 ## How pull requests are merged
 

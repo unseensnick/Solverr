@@ -11,9 +11,12 @@ tabs_till_verify path, which is a capability rather than a shared rule.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_response_shape
 """
+import asyncio
 import base64
+import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from selenium.common import NoSuchElementException, StaleElementReferenceException
 
@@ -23,7 +26,7 @@ import utils
 from dtos import STATUS_OK, V1RequestBase, V1ResponseBase
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine, _TURNSTILE_SELECTOR
-from engines.stealth_engine import _to_client_cookies, _to_playwright_cookies
+from engines.stealth_engine import StealthEngine, _to_client_cookies, _to_playwright_cookies
 
 PDF_BYTES = b"%PDF-1.4 fake document"
 PAGE_URL = "https://example.tld/page"
@@ -63,6 +66,34 @@ class PdfResponseShapeTest(unittest.TestCase):
         self.assertEqual(_serialized(result)['contentType'], "application/pdf")
 
 
+class PdfBytesTest(unittest.TestCase):
+
+    def body(self, method="GET", content_type="application/pdf", buffered=False):
+        """What the stealth engine returns; the site sends `other` when asked again."""
+        kept = AsyncMock(return_value=b"own") if buffered else AsyncMock(side_effect=Exception("gone"))
+        answer = SimpleNamespace(url=PAGE_URL, headers={"content-type": content_type}, body=kept,
+                                 request=SimpleNamespace(method=method))
+        again = SimpleNamespace(ok=True, status=200, headers={"content-type": "application/pdf"},
+                                body=AsyncMock(return_value=b"other"))
+        page = SimpleNamespace(request=SimpleNamespace(fetch=AsyncMock(return_value=again)))
+        engine = StealthEngine.__new__(StealthEngine)
+        encoded = asyncio.run(engine._pdf_body(page, answer))
+        return encoded and base64.b64decode(encoded)
+
+    def test_the_bytes_the_browser_kept_are_returned(self):
+        self.assertEqual(self.body(method="POST", buffered=True), b"own")
+
+    def test_a_page_s_pdf_can_be_fetched_again(self):
+        self.assertEqual(self.body(content_type="Application/PDF; charset=x"), b"other")
+
+    def test_a_form_s_pdf_is_never_replaced_by_another(self):
+        with self.assertRaisesRegex(Exception, "no longer available"):
+            self.body(method="POST")
+
+    def test_a_type_that_only_starts_like_a_pdf_is_not_one(self):
+        self.assertIsNone(self.body(content_type="application/pdfx", buffered=True))
+
+
 class PassthroughBodyTest(unittest.TestCase):
 
     def test_pdf_solution_is_served_as_raw_bytes(self):
@@ -99,8 +130,14 @@ class CookieShapeTest(unittest.TestCase):
         self.assertNotIn('expiry', _to_client_cookies([session_cookie])[0])
 
     def test_client_cookie_expiry_is_translated_for_playwright(self):
-        self.assertEqual(_to_playwright_cookies([SELENIUM_COOKIE], PAGE_URL)[0]['expires'],
-                         1893456000.0)
+        tomorrow = int(time.time()) + 86400
+        cookie = dict(SELENIUM_COOKIE, expiry=tomorrow)
+        self.assertEqual(_to_playwright_cookies([cookie], PAGE_URL)[0]['expires'], tomorrow)
+
+    def test_an_expiry_too_far_ahead_for_firefox_is_shortened(self):
+        cookie = {"name": "a", "value": "1", "expiry": time.time() + 3 * 365 * 86400}
+        expires = _to_playwright_cookies([cookie], PAGE_URL)[0]["expires"]
+        self.assertAlmostEqual(expires, time.time() + 400 * 86400, delta=60)
 
     def test_client_cookie_drops_keys_playwright_rejects(self):
         self.assertNotIn('expiry', _to_playwright_cookies([SELENIUM_COOKIE], PAGE_URL)[0])
@@ -197,10 +234,12 @@ class _FakeTurnstileDriver:
 
     def __init__(self, clock, missing_lookups=0, solves_after=1, stale_on=()):
         self.title = "Example"
+        self.current_window_handle = "page"
         self.current_url = "https://example.tld/"
         self.page_source = "<html/>"
         self.clock = clock
         self.switch_to = _FakeSwitchTo(self)
+        self.set_page_load_timeout = lambda _seconds: None
         self.verify_attempts = 0
         self.navigations = 0
         self.lookups = 0
@@ -220,6 +259,9 @@ class _FakeTurnstileDriver:
 
     def execute_script(self, _script):
         pass
+
+    def execute_cdp_cmd(self, _cmd, _params):
+        return {"frameTree": {"frame": {"loaderId": str(self.navigations)}}}
 
     def get_cookies(self):
         return []

@@ -13,13 +13,20 @@ Run: PYTHONPATH=src uv run --no-project python -m unittest test_engine_conforman
 """
 import base64
 import os
+import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pipeline
 from detection import (ACCESS_DENIED_SELECTORS, ACCESS_DENIED_TITLES,
                        CHALLENGE_SELECTORS, CHALLENGE_TITLES, TURNSTILE_SELECTORS)
 from engine_fakes import HARNESSES, World
+from engines import chrome_engine
+from postform import form_url
+
+FORM = form_url("https://example-site.tld/")
+BLOCKED = "Access denied | example-site.tld used Cloudflare to restrict access"
 
 
 class EngineConformanceTest(unittest.TestCase):
@@ -93,6 +100,76 @@ class EngineConformanceTest(unittest.TestCase):
                 for method in ("GET", "POST"):
                     with self.subTest(method=method), self.assertRaises(Exception):
                         harness.solve(World(unreachable=True), method=method, postData="a=b")
+
+    def test_a_page_blocked_or_lost_during_the_wait_fails_the_request(self):
+        for harness in HARNESSES:
+            for turns_into in ("blocked", "error"):
+                for method in ("GET", "POST"):
+                    with self.subTest(engine=harness.name, turns_into=turns_into, method=method), \
+                            self.assertRaises(Exception):
+                        harness.solve(World(turns_into=turns_into), method=method, postData="a=1",
+                                      waitInSeconds=3)
+
+    def test_a_page_that_only_scrolls_and_then_brings_none_fails(self):
+        with self.assertRaisesRegex(Exception, "without a page"):
+            HARNESSES[0].solve(World(url="https://example-site.tld/#part", no_page=True))
+
+    def test_chrome_fails_when_the_site_answers_without_a_page(self):
+        # Playwright's goto raises for this by itself.
+        with self.assertRaisesRegex(Exception, "without a page"):
+            HARNESSES[0].solve(World(no_page=True))
+
+    def test_a_page_that_moves_while_it_is_read_is_read_again(self):
+        # The address of one page came back with the HTML of the next.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                result = harness.solve(World(
+                    moves_while_read=("https://example-site.tld/next", "<p>next</p>")))
+                self.assertEqual((result.url, result.response),
+                                 ("https://example-site.tld/next", "<p>next</p>"))
+
+    def test_a_widget_nobody_solves_does_not_withhold_a_page_of_the_site_s_own(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Sign in", challenged_for=10 ** 6,
+                              selectors={*TURNSTILE_SELECTORS, "#turnstile-wrapper"})
+                self.assertEqual(harness.solve(world, timeout=5).status, 200)
+
+    def test_an_address_the_browser_is_already_on_is_loaded_again(self):
+        # With a # in it the browser only scrolls, so a session handed back the
+        # page of an earlier request, and cookies sent along were never used.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                # Without a path the browser adds a slash of its own.
+                world = World(url="https://example-site.tld#part", already_there=True,
+                              final_url="https://example-site.tld/#part")
+                harness.solve(world)
+                self.assertEqual(len(world.navigations), 1)
+
+    def test_a_download_a_page_starts_does_not_lend_it_its_headers(self):
+        for rewrites_address in (False, True):
+            with self.subTest(rewrites_address=rewrites_address), \
+                    patch.dict(os.environ, {"RESPONSE_HEADERS": "true"}):
+                world = World(unshown_headers={"content-type": "application/pdf"},
+                              rewrites_address=rewrites_address)
+                result = HARNESSES[1].solve(world)
+                self.assertEqual((result.content_type, result.headers),
+                                 (None, world.response_headers))
+
+    def test_a_rewritten_address_is_not_the_answer_to_a_post(self):
+        with self.assertRaises(Exception):
+            HARNESSES[1].solve(World(title=BLOCKED, challenged_for=10 ** 6, unanswered=True, rewrites_address=True),
+                               method="POST", postData="a=1")
+        self.assertTrue(HARNESSES[1].request.post_sent)
+
+    def test_a_challenge_is_left_before_another_engine_sends_the_form(self):
+        # Cleared later, it would pass its own copy on.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title=BLOCKED, challenged_for=10 ** 6)
+                with self.assertRaises(Exception):
+                    harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual((world.left_page, harness.request.post_sent), (True, False))
 
     def test_an_ordinary_solve_reports_200(self):
         for name, result, _ in self.each():
@@ -170,11 +247,231 @@ class EngineConformanceTest(unittest.TestCase):
                 result = harness.solve(world, method="POST", postData="a=1")
                 self.assertEqual(result.turnstile_token, "0.ALREADY-SOLVED")
 
+    def test_a_post_with_cookies_is_submitted_once_and_after_them(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World()
+                harness.solve(world, method="POST", postData="a=1",
+                              cookies=[{"name": "sid", "value": "1"}])
+                self.assertEqual(world.order, ["cookies", "form"])
+
+    def test_the_form_is_served_from_the_site_s_own_origin(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(url="https://example-site.tld/login?next=1")
+                harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual([address for address, _markup in world.forms],
+                                 [FORM])
+
+    def test_an_answered_post_is_reported_as_sent(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                harness.solve(World(), method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_blocked_post_is_reported_as_not_sent(self):
+        # Another engine may still get through, and there is nothing to repeat.
+        # Also when the block comes up where a challenge was.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                for world in (World(title=BLOCKED, challenged_for=10 ** 6),
+                              World(title="Just a moment...", challenged_for=8, clears_to=BLOCKED)):
+                    with self.subTest(title=world.title):
+                        with self.assertRaises(Exception):
+                            harness.solve(world, method="POST", postData="a=1")
+                        self.assertFalse(harness.request.post_sent)
+
+    def test_a_page_of_the_site_s_own_titled_access_denied_is_its_answer(self):
+        # Nothing on it says Cloudflare stopped the form, a wrong password can.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                with self.assertRaises(Exception):
+                    harness.solve(World(title="Access denied"), method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_post_passed_on_to_another_address_is_reported_as_sent(self):
+        # A 307 from the site, unless it only repeats the address over https.
+        for harness in HARNESSES:
+            for url, final_url, is_sent in (
+                    ("https://example-site.tld/", "https://example-site.tld/pay", True),
+                    ("http://example-site.tld/", "https://example-site.tld/", False)):
+                with self.subTest(engine=harness.name, url=url):
+                    world = World(title=BLOCKED, challenged_for=10 ** 6, passed_on=True, url=url, final_url=final_url)
+                    with self.assertRaises(Exception):
+                        harness.solve(world, method="POST", postData="a=1")
+                    self.assertEqual(harness.request.post_sent, is_sent)
+
+    def test_the_form_is_only_ever_given_out_once(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(asks_for_form_again=True)
+                harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual(len(world.forms), 1)
+
+    def test_a_form_a_page_sends_by_itself_does_not_make_a_get_a_post(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                harness.solve(World(unanswered=True))
+                self.assertFalse(getattr(harness.request, "post_sent", False))
+
+    def test_a_form_that_goes_out_while_its_page_is_left_is_reported_as_sent(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                with self.assertRaises(Exception):
+                    harness.solve(World(title=BLOCKED, challenged_for=10 ** 6, sends_on_leaving=True),
+                                  method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_post_the_site_has_not_answered_yet_is_reported_as_sent(self):
+        # The page that stood in front of the site still shows meanwhile.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                with self.assertRaises(Exception):
+                    harness.solve(World(title=BLOCKED, challenged_for=10 ** 6, unanswered=True),
+                                  method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_solving_stops_in_time_for_the_wait_that_was_asked_for(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                started = time.monotonic()
+                with self.assertRaisesRegex(Exception, "Challenge still present"):
+                    harness.solve(World(title="Just a moment...", challenged_for=10 ** 9),
+                                  timeout=9.0, waitInSeconds=6)
+                self.assertLess(time.monotonic() - started, 6)
+
+    def test_a_page_that_is_still_arriving_after_the_wait_is_read_whole(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(turns_into="half")
+                self.assertEqual(harness.solve(world, waitInSeconds=1).response, world.html)
+
+    def test_a_challenge_that_comes_back_is_not_taken_for_solved(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2)
+                world.on_clear = lambda: setattr(world, "challenged_for", len(world.looks) + 4)
+                harness.solve(world)
+                self.assertGreater(len(world.looks), world.challenged_for)
+
+    def test_a_solve_survives_the_moment_between_two_pages(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2, rootless_looks=1)
+                self.assertEqual(harness.solve(world).message, "Challenge solved!")
+
+    def test_a_page_behind_a_challenge_gets_time_to_finish(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title="Just a moment...", challenged_for=2,
+                              moves_to=("https://example-site.tld/guarded", "<p>guarded</p>"))
+                self.assertEqual(harness.solve(world).response, "<p>guarded</p>")
+
+    def test_a_page_load_ends_in_time_for_the_wait_that_was_asked_for(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World()
+                harness.solve(world, timeout=30.0, waitInSeconds=7)
+                self.assertAlmostEqual(world.load_limits[0], 20, delta=1)
+
+    def test_a_challenge_cleared_by_the_last_press_is_solved(self):
+        # Chrome's press takes about nine seconds and can end past the deadline.
+        world = World(title="Just a moment...", challenged_for=10 ** 9)
+        real_sleep = time.sleep
+        with patch.object(chrome_engine, "click_verify",
+                          lambda _driver: (real_sleep(1.2), setattr(world, "challenged_for", 0))):
+            result = HARNESSES[0].solve(world, timeout=10.0, waitInSeconds=5)
+        self.assertEqual(result.message, "Challenge solved!")
+
+    def test_the_token_is_the_one_the_page_has_when_it_is_read(self):
+        class Renewed(World):
+            def wait_over(self):
+                self.turnstile_token = "0.RENEWED"
+
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = Renewed(selectors=frozenset(TURNSTILE_SELECTORS), challenged_for=1,
+                                turnstile_token="0.FIRST")
+                self.assertEqual(harness.solve(world, waitInSeconds=2).turnstile_token, "0.RENEWED")
+
+    def test_only_a_browser_that_is_gone_settles_that_a_held_form_was_not_sent(self):
+        # Chrome's connection used to close first, which proves nothing.
+        for is_gone in (True, False):
+            with self.subTest(is_gone=is_gone):
+                req = SimpleNamespace(post_sent=True)
+                form = chrome_engine._FormPost(req)
+                devtools = MagicMock()
+                driver = MagicMock(current_window_handle="1")
+                with patch.object(chrome_engine, "connect", return_value=devtools):
+                    with form.follow(driver):
+                        form.held_by = form.shown
+                self.assertFalse(devtools.close.called)
+                form._follower = MagicMock()
+                form._follower.is_alive.return_value = not is_gone
+                form.browser_closed()
+                self.assertEqual((req.post_sent, devtools.close.called), (not is_gone, True))
+
+    def test_a_crashed_page_cannot_send_the_form_it_held(self):
+        for crashed in ("page", "browser"):
+            with self.subTest(crashed=crashed):
+                with self.assertRaises(Exception):
+                    HARNESSES[1].solve(World(title=BLOCKED, challenged_for=10 ** 6, crashed=crashed),
+                                       method="POST", postData="a=1")
+                self.assertFalse(HARNESSES[1].request.post_sent)
+
+    def test_a_post_that_never_got_a_connection_is_reported_as_not_sent(self):
+        # Unless the browser had sent it before its last try was refused.
+        for harness in HARNESSES:
+            for was_written in (False, True):
+                with self.subTest(engine=harness.name, was_written=was_written):
+                    with self.assertRaisesRegex(Exception, "Navigation failed"):
+                        harness.solve(World(unreachable=True, was_written=was_written),
+                                      method="POST", postData="a=1")
+                    self.assertEqual(harness.request.post_sent, was_written)
+
+    def test_a_form_page_the_site_was_asked_for_leaves_a_connection_behind(self):
+        # An https-only site: the first load got past the route (stealth only).
+        with self.assertRaises(Exception):
+            HARNESSES[1].solve(World(url="http://example-site.tld/a", https_only=True,
+                                     unreachable=True), method="POST", postData="a=1")
+        self.assertTrue(HARNESSES[1].request.post_sent)
+
+    def test_a_post_redirected_to_a_block_page_is_reported_as_sent(self):
+        # The site took the form; only the page it led to is blocked.
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(title=BLOCKED, challenged_for=10 ** 6, redirected=True,
+                              final_url="https://example-site.tld/receipt")
+                with self.assertRaises(Exception):
+                    harness.solve(world, method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
+    def test_a_form_for_an_http_page_is_sent_to_the_http_address(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(url="http://example-site.tld/login")
+                harness.solve(world, method="POST", postData="a=1")
+                self.assertEqual(['action="http://example-site.tld/login"' in markup
+                                  for _address, markup in world.forms], [True])
+
+    def test_a_password_in_the_url_is_not_logged(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name), self.assertLogs(level="DEBUG") as logs:
+                harness.solve(World(url="https://user:S3CRET@example-site.tld/"))
+            self.assertNotIn("S3CRET", "".join(logs.output))
+
+    def test_a_post_whose_challenge_cleared_is_reported_as_sent(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                harness.solve(World(title="Just a moment...", challenged_for=8),
+                              method="POST", postData="a=1")
+                self.assertTrue(harness.request.post_sent)
+
     def test_a_post_answered_with_no_page_does_not_return_the_form(self):
         # A 204 or a download leaves the browser on the form that was submitted.
         for harness in HARNESSES:
             with self.subTest(engine=harness.name), self.assertRaises(Exception):
-                harness.solve(World(final_url="data:text/html;charset=utf-8,<form>"),
+                harness.solve(World(final_url=FORM),
                               method="POST", postData="a=1")
 
     def test_a_returned_cookie_never_carries_the_playwright_key(self):

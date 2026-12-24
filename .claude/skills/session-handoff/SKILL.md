@@ -71,7 +71,7 @@ For the memory pass, prefer updating an existing file over adding a near-duplica
 ## Step 4: Commit and verify
 
 1. Commit tracked doc changes (`CHANGELOG.md`, `README.md`, `CLAUDE.md`, `docs/dev/upstream-sync.md`) with a `docs(...)` subject. `Handoff.md` is never in that commit.
-2. Run the whole browser-free suite if any code changed, never a hand-picked module list: `PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src`.
+2. Run the whole browser-free suite if any code changed using the local command in `CLAUDE.md`.
 3. Report the final branch state, so the owner knows whether anything is left to push, and whether the tag and image are published or pending.
 
 ## Solverr conventions the global skill cannot know

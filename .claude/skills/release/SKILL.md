@@ -12,7 +12,7 @@ allowed-tools:
 
 Cut a release. The mechanical steps are in [docs/dev/release.md](../../../docs/dev/release.md); this skill adds the decision, the preflight, and the verification that the ritual alone does not cover.
 
-**Tagging is publication.** The tag push triggers `release-docker.yml` and `release.yml`, which build the multi-arch image and create the public GitHub Release. Confirm with the owner before pushing, every time, even when they asked for a release.
+**Tagging is publication.** The tag push triggers `release-docker.yml`, which builds and starts both images, tags them on ghcr and then creates the public GitHub Release through `release.yml`. Confirm with the owner before pushing, every time, even when they asked for a release.
 
 ## Step 1: Decide the version
 
@@ -30,9 +30,9 @@ Flag anything in the block that could surprise an existing client, and make sure
 
 Stop and report rather than continuing if any of these fail:
 
-1. `git status` is clean apart from what you are about to commit, and the branch is `main`.
-2. The whole browser-free suite passes, never a hand-picked module list: `PYTHONPATH=src uv run --no-project python -m unittest discover -s src -p 'test_*.py' -t src`.
-3. Compile check: `uv run --no-project python -m py_compile src/*.py src/engines/*.py`.
+1. `git status` is clean apart from what you are about to commit, and the branch is a feature branch: an open one the release rides along with, or a new `chore/release-<version>` cut from an up-to-date `main`.
+2. The whole browser-free suite passes using the local command in `CLAUDE.md`.
+3. Run the compile check in `CLAUDE.md` from the repository root.
 4. `[Unreleased]` actually has entries. An empty block means there is nothing to release.
 5. The version in `package.json` is the previous one, and no tag for the new version exists yet (`git tag -l v<version>`).
 6. If any solving code changed since the last release, `/live-check` has been run this session. If it has not, say so and ask whether to run it before cutting.
@@ -44,21 +44,22 @@ Stop and report rather than continuing if any of these fail:
 3. Bump the `"version"` field in the `/v1` response example in `docs/api.md`. It is easy to miss because nothing fails without it: the docs simply keep advertising the previous release. Check with `grep -n '"version"' docs/api.md`, which should return exactly one line and it should read the version being cut. This was missed on the 1.5.0 cut.
 4. Commit as `chore(release): <version>`, holding those three edits and nothing else.
 
-## Step 4: Push, then tag
+## Step 4: Merge, then tag
 
-Confirm with the owner first. Then:
+Confirm with the owner before each push. Nothing is pushed to `main`, and the owner merges.
 
-1. `git push origin main`. Verify with `git ls-remote origin refs/heads/main` that the remote head is your commit. The tag must point at commits that already exist on the remote.
-2. `git tag v<version> && git push origin v<version>`, then verify with `git ls-remote --tags origin`.
+1. Push the feature branch, open its pull request, and stop until the owner says it is merged.
+2. `git fetch origin`, then check that the release commit is on `main` (`git merge-base --is-ancestor <commit> origin/main`) and that CI on `main` is green.
+3. Tag that commit, not the merge: `git tag v<version> <commit> && git push origin v<version>`, then verify with `git ls-remote --tags origin`.
 
-If the push is not a fast-forward, stop. Do not force. Report the divergence.
+If the commit is not on `main`, stop and report it. Never tag a commit that is not there.
 
 ## Step 5: Verify the publication
 
 `gh` resolves the repo from git remotes, so **keep passing `-R unseensnick/Solverr` explicitly**. `origin` is the only remote now, but a re-added FlareSolverr remote would silently point every read at the upstream project's workflow runs, and the failure mode is concluding that nothing triggered.
 
-1. `gh run list -R unseensnick/Solverr --limit 4`: both `Release` and `Docker release` should appear on the new tag.
-2. Wait out the Docker build with `gh run watch <id> -R unseensnick/Solverr --exit-status`. It is a multi-arch build and takes a while.
+1. `gh run list -R unseensnick/Solverr --limit 4`: `Docker release` should appear on the new tag. It creates the GitHub Release as its last job, so there is no separate `Release` run.
+2. Wait out the Docker build with `gh run watch <id> -R unseensnick/Solverr --exit-status`. It builds and starts both images first, so it takes a while. If one fails, nothing was published: fix it and cut the next version.
 3. `gh release view v<version> -R unseensnick/Solverr` to check the generated body reads correctly.
 4. `docker manifest inspect ghcr.io/unseensnick/solverr:<version>` and `:latest`, and confirm both resolve to the same digests for `linux/amd64` and `linux/arm64`. Matching digests are what prove `:latest` actually moved.
 

@@ -28,7 +28,12 @@ services:
     ports:
       - "8191:8191"
     shm_size: 512mb
+    volumes:
+      - config:/config
     restart: unless-stopped
+
+volumes:
+  config:
 ```
 
 Solverr has no password, so keep port 8191 on your own network and never forward it from your router. See [Keep it private](docs/installation.md#keep-it-private).
@@ -66,7 +71,7 @@ If an indexer app still fails on a Cloudflare-protected site after this, use the
 
 ## If a site keeps failing
 
-The IP address Solverr connects from matters more than anything else. An address from a data centre or a VPS fails far more challenges than one from a home connection. If a site fails on both engines, a residential proxy (`PROXY_URL`) is the fix. [Troubleshooting](docs/troubleshooting.md) covers this and the other common problems.
+The IP address Solverr connects from matters more than anything else. An address from a data centre or a VPS fails far more challenges than one from a home connection. If a site fails on both engines, a residential proxy (`PROXY_URL`) is the fix. Until then you can leave `PROXY_URL` out: Solverr works without a proxy. [Troubleshooting](docs/troubleshooting.md) covers this and the other common problems.
 
 Browsers also use a lot of memory. On a small machine, send fewer requests at once; [How it works](docs/how-it-works.md#memory) explains how Solverr keeps open browsers in check.
 

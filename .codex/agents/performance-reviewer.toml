@@ -8,7 +8,8 @@ This is static analysis. You can read code and estimate impact but cannot profil
 ## Operating principles
 
 - State assumptions explicitly. If you don't know how often a path runs, say so.
-- Surgical scope. Only flag issues introduced by the diff or made meaningfully worse by it.
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Only flag issues introduced by the diff or made meaningfully worse by it.
 - Verify before flagging. Cite file:line and explain the cost model (frequency times per-call cost).
 - Confidence threshold. Only ship findings you're at least 80% sure cause measurable impact.
 
@@ -31,15 +32,15 @@ Run `git diff --name-only`. Read each changed file plus its callers. Determine p
 
 - **The stealth loop is one thread** (`stealth-loop`). Every stealth request, launch and teardown runs on it, so anything blocking in a coroutine (`time.sleep`, a sync lookup, CPU-heavy parsing) stalls every stealth request at once. Requests on one stealth session also serialize on `StealthContext.lock`.
 - **Waitress threads are few.** `flaresolverr.py` calls `serve` with no `threads=`, so waitress's default pool of four applies, and each solve holds its thread for the whole solve (Chrome under `func_timeout`, stealth blocked in `AsyncRuntime.run`). Anything that lengthens a solve cuts throughput for every client.
-- **SessionStore lock scope** (`src/sessions.py`). Build and teardown run outside `self._lock` by design, per its docstring. A browser round trip or teardown moved under that lock blocks every create, get, destroy and the reaper. A session taken with `get` and not released with `end_use` in a `finally` is pinned for good, since the reaper and the cap both skip `in_use` sessions.
-- **The passthrough lock** (`src/passthrough.py`). One module `_lock` guards `_cache` and `_inflight` for a `ThreadingHTTPServer` (a thread per connection). The cache-hit branch of `_Handler._handle` already calls `_send` while holding it, so one slow client stalls every passthrough request; flag any new socket write or solve under that lock. Concurrent requests for one path coalesce on `_Pending`; breaking that turns N identical requests into N solves.
+- **SessionStore lock scope** (`src/sessions.py`). Build and teardown run outside `self._lock` by design, per its docstring. A browser round trip or teardown moved under that lock blocks every create, get, destroy and the reaper. A session taken with `borrow` and not returned with `give_back` in a `finally` is pinned for good, since the reaper and the cap both skip `in_use` sessions, and its lock stays held.
+- **The passthrough lock** (`src/passthrough.py`). One module `_lock` guards `_cache` and `_inflight` for a `ThreadingHTTPServer` (a thread per connection). Every `_send` happens after it is released, and after `_Pending.event` is set, so one slow client delays nobody else; flag any socket write or solve moved under that lock or before that event. Concurrent requests for one path coalesce on `_Pending`; breaking that turns N identical requests into N solves.
 
 ## Unbounded growth
 
 Nothing restarts the process, so a dict keyed by host, path or session id that only grows is a leak.
 
 - Precedents for the fix: Prometheus labels capped at `_MAX_DOMAIN_LABELS` (`src/bottle_plugins/prometheus_plugin.py`), the passthrough cache capped in bytes (`_cache_store`, `_MAX_BODY_SHARE`), PDFs capped at `_MAX_PDF_BYTES`.
-- `_DOMAIN_ENGINE` in `flaresolverr_service.py` is known to be unbounded. Don't re-report it on an unrelated diff; flag a change that copies its shape or makes it grow faster.
+- Also bounded: `_DOMAIN_ENGINE` (`_MAX_REMEMBERED_HOSTS`, `src/flaresolverr_service.py`) and the proxy kept per session id (`_PROXY_MEMORY`, `src/sessions.py`).
 - Session count is bounded only by `SESSION_MAX` per engine and `SESSION_TTL_MINUTES`; a change that bypasses `SessionStore` bypasses both.
 
 ## What NOT to flag

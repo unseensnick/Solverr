@@ -23,6 +23,8 @@ Solverr has two browsers inside it, called engines:
 
 Each request starts on one engine. If that engine fails (the site blocks it, or the time limit runs out), or it returns a page that still looks like an unsolved challenge, Solverr tries the other engine. It also remembers which engine cleared each website and starts there next time.
 
+A `request.post` only moves to the other engine while a challenge or a block still stands between the form and the site. Once the site may have received the form, Solverr does not send it again.
+
 The order for a normal request is:
 
 ```
@@ -58,7 +60,7 @@ A request without a session still works. Solverr then starts a browser for that 
 What else to know about sessions:
 
 - **A session belongs to one engine**, the one that created it: `DEFAULT_ENGINE`, unless `sessions.create` names another. Both engines share one set of session ids.
-- **A session keeps the proxy it was created with.** Solverr rebuilds a session's browser when its lifetime runs out, when the cleanup closes it, when the cap evicts it, or when the other engine takes a request over. Every rebuild goes out through that same proxy, never through the server's own address. `sessions.destroy` forgets the session and its proxy.
+- **A session keeps the proxy it was created with.** Solverr rebuilds a session's browser when it crashed, when its lifetime runs out, when the cleanup closes it, when the cap evicts it, or when the other engine takes a request over. Every rebuild goes out through that same proxy, never through the server's own address. That includes `sessions.create` without a `proxy` for a session whose browser was closed. `sessions.destroy` forgets the session and its proxy. Restarting Solverr forgets the proxy too, because its password is never written to disk. A request on such a session then fails until you call `sessions.create` with the proxy again or send the proxy with the request. Solverr keeps the list of these sessions in `/config`, so [keep that folder](installation.md#keep-the-config-folder) when you replace the container. Sessions on `PROXY_URL` simply carry on.
 - **One request at a time.** A session is one browser with one page, so two requests naming it take turns. The wait counts against the second request's own `maxTimeout`, and a request that waits too long is told the session was busy, never handed the other request's page.
 
 ### Automatic cleanup

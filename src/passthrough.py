@@ -85,14 +85,19 @@ _lock = threading.Lock()
 
 class _Pending:
     """Shared slot so concurrent requests for the same path wait on one solve."""
-    __slots__ = ("event", "status", "body", "content_type", "error")
+    __slots__ = ("event", "status", "body", "content_type")
 
     def __init__(self):
         self.event = threading.Event()
         self.status = None
         self.body = None
         self.content_type = _HTML_CONTENT_TYPE
-        self.error = None
+
+    def answer(self):
+        """What to send, on every request that waited: (status, body, content type)."""
+        if self.status is None:
+            return 502, b"solver error", _HTML_CONTENT_TYPE
+        return self.status, self.body, self.content_type
 
 
 def _split_host(raw_path: str):
@@ -103,14 +108,12 @@ def _split_host(raw_path: str):
     body = raw_path[1:] if raw_path.startswith("/") else raw_path
     if not body or body[0] in "?#":
         return None, None
-    if "/" in body:
-        host, rest = body.split("/", 1)
-        remainder = "/" + rest
-    else:
-        host, sep, query = body.partition("?")
-        remainder = "/" + ("?" + query if sep else "")
+    # The query first: it can hold a slash of its own.
+    path, sep, query = body.partition("?")
+    host, _, rest = path.partition("/")
+    remainder = "/" + rest + sep + query
     host = host.strip().lower()
-    if not host or "?" in host or "#" in host:
+    if not host or "#" in host:
         return None, None
     return host, remainder
 
@@ -312,12 +315,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         if not owner:
             pending.event.wait(timeout=_TIMEOUT_MS / 1000 + 30)
-            if pending.error is not None or pending.status is None:
-                self._send(502, b"solver error")
-                return
-            logging.info("[pt %s] %s %s <- coalesced (%d bytes)",
-                         rid, self.command, raw, len(pending.body))
-            self._send(pending.status, pending.body, pending.content_type)
+            logging.info("[pt %s] %s %s <- coalesced", rid, self.command, raw)
+            self._send(*pending.answer())
             return
 
         logging.info("[pt %s] %s %s from %s -> solving %s",
@@ -328,14 +327,7 @@ class _Handler(BaseHTTPRequestHandler):
         # they would each wait the full timeout and then 502, for the life of the
         # process, because the slot says a solve is still running.
         try:
-            try:
-                status, body, content_type, solution = _solve(target, host)
-            except Exception as e:
-                pending.error = e
-                logging.error("[pt %s] %s %s <- 502 after %.1fs: %s",
-                              rid, self.command, raw, time.monotonic() - started, e)
-                self._send(502, b"solver error")
-                return
+            status, body, content_type, solution = _solve(target, host)
 
             # Don't pin a challenge page or a non-2xx for the whole TTL: a
             # transient block would otherwise be served from cache long after it
@@ -354,17 +346,20 @@ class _Handler(BaseHTTPRequestHandler):
             # Eligible is not the same as stored: the byte cap can still refuse it,
             # so the log below reports what actually happened.
             cached = cacheable and _cache_store(raw, status, body, content_type, ttl)
+            pending.body, pending.content_type = body, content_type
             pending.status = status
-            pending.body = body
-            pending.content_type = content_type
             logging.info("[pt %s] %s %s <- %d in %.1fs (%d bytes%s)",
                          rid, self.command, raw, status, time.monotonic() - started,
                          len(body), ", cached for %ds" % ttl if cached else "")
-            self._send(status, body, content_type)
+        except Exception as e:
+            logging.error("[pt %s] %s %s <- 502 after %.1fs: %s",
+                          rid, self.command, raw, time.monotonic() - started, e)
         finally:
             with _lock:
                 _inflight.pop(raw, None)
             pending.event.set()
+        # After waking the others: this client can be slow to take its answer.
+        self._send(*pending.answer())
 
     def do_GET(self):
         self._handle()
@@ -393,7 +388,7 @@ def start():
     _CACHE_REQUIRES = config.passthrough_cache_requires()
     _TIMEOUT_MS = _effective_timeout_ms(config.passthrough_timeout_ms())
     port = config.passthrough_port()
-    host_bind = _listen_host()
+    host_bind = config.listen_host()
 
     logging.info("Passthrough proxy enabled on %s:%d", host_bind, port)
     if hosts:
@@ -412,17 +407,6 @@ def start():
 
     server = ThreadingHTTPServer((host_bind, port), _Handler)
     threading.Thread(target=server.serve_forever, daemon=True, name="passthrough").start()
-
-
-def _listen_host() -> str:
-    """The interface to bind, read the way the /v1 server reads it.
-
-    Read here rather than through config.py because this has to be the same
-    setting flaresolverr.py reads, not a second one beside it: a deployer who
-    sets HOST to restrict the /v1 port expects it to cover this port too, and it
-    used to bind 0.0.0.0 regardless.
-    """
-    return os.environ.get('HOST', '0.0.0.0')
 
 
 def _effective_timeout_ms(configured: int) -> int:

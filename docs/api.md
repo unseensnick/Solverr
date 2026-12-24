@@ -4,7 +4,7 @@ _Doc map: [README.md](README.md)._
 
 Solverr answers the FlareSolverr `/v1` API. If your app already supports FlareSolverr, you only need to give it Solverr's address and can skip this page. It is for people writing their own client, or checking what a request can ask for.
 
-Every command is a `POST` to `http://localhost:8191/v1` with a JSON body and the header `Content-Type: application/json`. The `cmd` field says which command it is.
+Every command is a `POST` to `http://localhost:8191/v1` with a JSON body and the header `Content-Type: application/json`. The `cmd` field says which command it is. The body can be at most 100 KB.
 
 ## A first request
 
@@ -40,15 +40,15 @@ Opens a URL, clears any challenge, and returns the page.
 | `url` | Required. Only `http://` and `https://` URLs are accepted. |
 | `engine` | Optional. `chrome`, `stealth`, or `auto` (the default). See [Fallback](how-it-works.md#fallback-trying-the-other-engine). |
 | `session` | Optional. Reuse a session's browser. Without it, Solverr starts a browser for this request and closes it afterwards. |
-| `session_ttl_minutes` | Optional. Rebuild the session's browser if it is older than this many minutes. |
-| `maxTimeout` | Optional, default 60000. The most time the whole request may take, in milliseconds, starting a browser included. A fallback to the other engine shares it instead of getting a fresh one. Capped at `MAX_TIMEOUT_MS` (180000 by default), and so is the default when this field is not sent. |
-| `cookies` | Optional. Cookies to set before the page loads, for example `"cookies": [{"name": "a", "value": "1"}]`. |
+| `session_ttl_minutes` | Optional. Rebuild the session's browser if it is older than this many minutes and no other request is using it. `0` means no limit. |
+| `maxTimeout` | Optional, default 60000. The most time the whole request may take, in milliseconds, starting a browser included. Closing the browser afterwards can add a few seconds. A fallback to the other engine shares it instead of getting a fresh one. Capped at `MAX_TIMEOUT_MS` (180000 by default), and so is the default when this field is not sent. |
+| `cookies` | Optional. Cookies to set before the page loads, for example `"cookies": [{"name": "a", "value": "1"}]`. Both must be strings, an optional `sameSite` is `Strict`, `Lax` or `None`, and an optional `expiry` (or `expires`) is a time in seconds since 1970. |
 | `returnOnlyCookies` | Optional, default false. Return only the cookies, without the page body or headers. |
-| `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. |
-| `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL needs its scheme (`http://`, `socks4://` or `socks5://`). With a password: `{"url": "...", "username": "user", "password": "pass"}`. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with. A request that creates the session gives it this proxy. |
-| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. |
-| `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request: a session does not keep blocking them afterwards. |
-| `tabs_till_verify` | Optional, Chrome engine only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
+| `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. Chrome does not wait for every image, so set `waitInSeconds` when the page's images are slow. |
+| `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL is a scheme (`http://`, `https://`, `socks4://` or `socks5://`; `socks4a://` and `socks5h://` mean the same as the last two), a host and a port. On Chrome a `socks4://` proxy has to support SOCKS4a. With a password: `{"url": "...", "username": "user", "password": "pass"}`. Chrome cannot log in to a SOCKS5 proxy, so send `"engine": "stealth"` for one that needs a password. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with; `sessions.create` with another proxy for an open session fails. A request that creates the session gives it this proxy. |
+| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. The response describes the page as it is after the wait. The wait counts against `maxTimeout`, so leave room for the solve. Not used with `returnOnlyCookies`. |
+| `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request. Chrome goes by the file extension in the address, so it still loads an image or font whose address has none. A session does not keep blocking them afterwards. |
+| `tabs_till_verify` | Optional, Chrome engine and `request.get` only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
 
 ### What comes back
 
@@ -69,7 +69,7 @@ An example response, shortened:
   },
   "startTimestamp": 1594872947467,
   "endTimestamp": 1594872949617,
-  "version": "1.9.4"
+  "version": "1.10.0"
 }
 ```
 
@@ -77,7 +77,7 @@ An example response, shortened:
 - **`solution.cookies`** are the browser's cookies for the page.
 - **`solution.userAgent`** is the browser's user agent. If you reuse the cookies in your own requests, send this user agent with them. Cloudflare challenges again when the user agent and `cf_clearance` do not match.
 - **`solution.headers`** is empty unless `RESPONSE_HEADERS=true`, which fills it on both engines or neither. Empty is what FlareSolverr returns, so it is the default.
-- **`solution.turnstile_token`** is the token the page's own Turnstile widget holds when the page is read. Both engines wait up to a few seconds for a widget that fills its token by itself. A widget that needs its checkbox pressed is pressed by the Camoufox engine on its own, and by the Chrome engine only when the request sends `tabs_till_verify`. Without it, such a widget costs Chrome up to 5 seconds of waiting before the page comes back without a token.
+- **`solution.turnstile_token`** is the token the page's own Turnstile widget holds when the page is read. Both engines wait up to a few seconds for a widget that fills its token by itself. A widget that needs its checkbox pressed is pressed by the Camoufox engine on its own, and by the Chrome engine only when the request sends `tabs_till_verify`. Without it, such a widget costs Chrome up to 5 seconds of waiting before the page comes back without a token. The Camoufox engine keeps trying until its share of `maxTimeout` is nearly used up, and then returns the page without one.
 - **`solution.contentType`** appears only when the stealth engine returns a PDF. See [PDFs](#pdfs).
 
 ### Turnstile checkboxes
@@ -94,7 +94,7 @@ The stealth engine finds Turnstile checkboxes by itself and does not need this. 
 
 When a URL serves a PDF, the stealth engine returns the file itself, Base64-encoded in `solution.response`, with `solution.contentType` set to `application/pdf`. The Chrome engine returns the browser's PDF viewer page instead, so send `"engine": "stealth"` when you expect a PDF.
 
-Check `contentType` before treating the response as a file. It is missing for ordinary HTML, and also when Solverr could not get the file's bytes and returned the viewer page.
+Check `contentType` before treating the response as a file. It is missing for ordinary HTML, and also when Solverr could not get the file's bytes, or the file is over 32 MiB, and returned the viewer page. When the file answered a `request.post` and its bytes are gone, the request fails, because asking for it again would be a different request.
 
 ## `request.post`
 
@@ -102,7 +102,11 @@ Like `request.get`, and it also sends a form.
 
 | Parameter | Notes |
 | --------- | ----- |
-| `postData` | Required. The form as an `application/x-www-form-urlencoded` string, for example `a=b&c=d`. |
+| `postData` | Required. The form as an `application/x-www-form-urlencoded` string, for example `a=b&c=d`. A `+` means a space, so write a real plus sign as `%2B`. |
+
+The form is submitted from a page on the site's own origin, so the site sees its own `Origin` and gets the cookies your session holds for it. `cookies` are set before the form is sent.
+
+The form is sent to the site once. If something goes wrong after the site may have received it, Solverr returns an error saying so and does not try the other engine, because that could place an order twice. Check with the site before you send the request again.
 
 ## `sessions.create`
 
@@ -112,7 +116,7 @@ Starts a browser that keeps its cookies until you remove it with `sessions.destr
 | --------- | ----- |
 | `session` | Optional. The id to give the session. A random UUID is used if you leave it out. |
 | `engine` | Optional. `chrome` or `stealth` ties the session to that engine. Left out, or `auto`, it uses `DEFAULT_ENGINE`, which means Chrome unless you changed it. An id that is already open on either engine is reported back instead of being opened twice. |
-| `proxy` | Optional. Same shape as in `request.get`. Every request on this session goes out through it. |
+| `proxy` | Optional. Same shape as in `request.get`. Every request on this session goes out through it. If the session is already open with another proxy, or with none, the command fails: call `sessions.destroy` first. Without a `proxy`, an open session keeps its own. |
 
 ## `sessions.list`
 
@@ -124,7 +128,7 @@ Returns the ids of all open sessions on both engines.
 
 ## `sessions.destroy`
 
-Closes a session's browser and frees its memory.
+Closes a session's browser and frees its memory. A request still using the session finishes first, and the browser closes after it.
 
 | Parameter | Notes |
 | --------- | ----- |

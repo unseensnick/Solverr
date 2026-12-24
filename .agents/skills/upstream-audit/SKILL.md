@@ -25,7 +25,7 @@ Cheap reads on the main thread, before spawning anything:
 
 ## Step 2: Fan out
 
-One `Agent` per area, `subagent_type: Explore`, in a single message. Skip an area outside the requested scope.
+Use one `explorer` per in-scope area in bounded batches. Use separate passes if delegation is unavailable.
 
 The two kinds of surface are compared differently, per `.claude/rules/engine-layer.md`. A **clearing core** is still upstream-derived, so it is compared file against file. A **taken-over surface** (marked Done in that file's seam-depth table) no longer has upstream's shape, so a file diff says nothing useful about it: walk upstream's behaviour instead, and mark each item **present** (cite the spine site), **deliberately dropped** (cite the ledger), or **missing**. That rule's "A takeover is not complete until its behaviour is inventoried" is why this is a separate agent.
 

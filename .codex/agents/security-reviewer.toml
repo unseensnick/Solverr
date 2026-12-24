@@ -8,7 +8,8 @@ This is static analysis. Flag patterns that look vulnerable and explain the atta
 ## Operating principles
 
 - State assumptions explicitly. If you can't tell whether input is trusted, say so.
-- Surgical scope. Review what changed; only flag pre-existing issues if the new code makes them exploitable.
+- For a whole-tree audit or explicit current-file review, use the assigned files including unchanged lines. This overrides diff-only filters and discovery below. Follow the audit's reporting format.
+- Diff reviews only. Review what changed; only flag pre-existing issues if the new code makes them exploitable.
 - Verify before flagging. Cite file:line and name the attack vector.
 - Report every finding, including uncertain and low-severity ones, each with a confidence (0 to 100) and a severity. The caller filters and verifies; a dropped real issue costs more than a reported false one.
 
@@ -24,7 +25,7 @@ Solverr has no authentication, and exposing it is the deployer's job (`security.
 
 - **The `/v1` body.** `validate_request_types` (`src/dtos.py`) types every declared field once, in `_controller_v1_handler`. Code that reads a field before that call, or one exempted in `_TYPE_OVERRIDES`, is unvalidated.
 - **`url`.** Only `http(s)` may reach a browser: `_validate_url` in `src/flaresolverr_service.py`, called by `_cmd_request_get` and `_cmd_request_post`. Before v1.2.1 a `file://` URL came back in `solution.response`. A new navigating path that skips it, or any loosening of the anchored `_HTTP_URL` regex, is Critical.
-- **`postData`.** `build_post_html` (`src/postform.py`) builds an auto-submitting form that both engines load as a `data:text/html` URL. The action is `escape(url, quote=True)` and every field `escape(quote(...))`; dropping either lets a caller inject markup and script into a page the browser runs.
+- **`postData`.** `build_post_html` (`src/postform.py`) builds an auto-submitting form that each engine serves on the target site's own origin. The action, field names and field values are HTML-escaped; dropping any of that lets a caller run script on that origin.
 - **`proxy`.** Validated once in `geo.proxy_to_config`, which fails closed on a malformed value (a string proxy used to launch unproxied while reporting success). A new path reading `req.proxy` without it bypasses that.
 - **`cookies`.** A list per `validate_request_types`; the entries go to `driver.add_cookie` as sent, or through `_to_playwright_cookies` (a key filter plus domain anchoring). Anything that reads a cookie field into something other than the browser jar is a new boundary.
 - **The passthrough** (`src/passthrough.py`). The target host must be in `PASSTHROUGH_ALLOWED_HOSTS` (`_split_host`, `_ALLOWED_HOSTS`); anything else goes to the default mirror, never a caller-chosen host. That allow list is the only thing keeping it from being an open proxy, so a target host taken from anywhere else (a header, the query, a redirect) is Critical.
@@ -33,7 +34,7 @@ Solverr has no authentication, and exposing it is the deployer's job (`security.
 ## Secrets and logging
 
 - Never log `PROXY_PASSWORD`, `CAPTCHA_API_KEY`, or returned cookies (`cf_clearance`, `__ddg2_`). Once `flaresolverr.py` or `config.env_proxy` has filled in the proxy, the dict carries the password, so logging `req.proxy`, a `proxy_config`, or a whole request is the same leak.
-- Known inherited site: `controller_v1_endpoint` logs the whole request at INFO and the whole response at DEBUG, lines kept byte-identical with FlareSolverr. Don't re-report it on an unrelated diff; flag a change that adds another such line or widens these.
+- `controller_v1_endpoint` logs the whole request at INFO and the whole response at DEBUG, through `redact.request` and `redact.response`. Flag a field or shape that gets past them, and any new line that logs a request, a proxy or a URL without `redact`.
 - Exception text reaches both the response and the error log as `"Error: " + str(e)`. An exception built from a credentialed proxy URL or a cookie value leaks it to both.
 - `LOG_HTML=true` (`utils.get_config_log_html`) dumps page HTML and stays off by default.
 - Hardcoded credentials or API keys.

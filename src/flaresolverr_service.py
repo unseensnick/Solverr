@@ -5,14 +5,16 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from typing import Optional
 from urllib.parse import urlparse
+from uuid import uuid1
 
 # Only these two schemes may reach a browser, matched on the literal prefix so
 # nothing normalizes its way past the check. See _validate_url.
 _HTTP_URL = re.compile(r'^https?://', re.IGNORECASE)
 
+import budget
 import config
-import detection
 import geo
 import redact
 import utils
@@ -21,17 +23,10 @@ from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   V1RequestBase, V1ResponseBase, validate_request_types)
 from engines.base import SolveResult
 from engines.chrome_engine import ChromeEngine
-from sessions import SessionStore
+from sessions import SessionStore, arriving, creating, destroy, differs_from_session_proxy
 
-def _quit_driver(driver) -> None:
-    """Close a Selenium driver. The extra close() is a Windows-only quirk kept
-    from upstream: quit() alone leaves the window behind there."""
-    if utils.PLATFORM_VERSION == "nt":
-        driver.close()
-    driver.quit()
-
-
-SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=_quit_driver)
+SESSIONS_STORAGE = SessionStore(build=utils.get_webdriver, teardown=utils.quit_driver,
+                                is_alive=utils.is_driver_alive)
 
 # Chrome (Selenium + undetected_chromedriver) is the default engine and owns its
 # own session store. The stealth engine (Camoufox + playwright-captcha) is
@@ -94,23 +89,37 @@ def health_endpoint() -> HealthResponse:
     return res
 
 
-def controller_v1_endpoint(req: V1RequestBase) -> V1ResponseBase:
+def controller_v1_endpoint(req: Optional[V1RequestBase], unreadable: str = "") -> V1ResponseBase:
+    """Answer one request; None is a body that could not be read, for the reason given."""
     start_ts = int(time.time() * 1000)
-    logging.info(f"Incoming request => POST /v1 body: {redact.body(utils.object_to_dict(req))}")
+    if req is None:
+        return _answer(_failure(unreadable), start_ts)
+    logged = redact.request(utils.object_to_dict(req), V1RequestBase.__annotations__)
+    logging.info(f"Incoming request => POST /v1 body: {logged}")
     res: V1ResponseBase
     try:
         res = _controller_v1_handler(req)
     except Exception as e:
-        res = V1ResponseBase({})
-        res.__error_500__ = True
-        res.status = STATUS_ERROR
-        res.message = "Error: " + str(e)
-        logging.error(res.message)
+        res = _failure(str(e))
+    return _answer(res, start_ts)
 
+
+def _failure(message: str) -> V1ResponseBase:
+    res = V1ResponseBase({})
+    res.__error_500__ = True
+    res.status = STATUS_ERROR
+    res.message = "Error: " + message
+    logging.error(res.message)
+    return res
+
+
+def _answer(res: V1ResponseBase, start_ts: int) -> V1ResponseBase:
     res.startTimestamp = start_ts
     res.endTimestamp = int(time.time() * 1000)
     res.version = utils.get_flaresolverr_version()
-    logging.debug(f"Response => POST /v1 body: {redact.body(utils.object_to_dict(res))}")
+    if logging.getLogger().isEnabledFor(logging.DEBUG):
+        logged = redact.response(utils.object_to_dict(res), utils.get_config_log_html())
+        logging.debug(f"Response => POST /v1 body: {logged}")
     logging.info(f"Response in {(res.endTimestamp - res.startTimestamp) / 1000} s")
     return res
 
@@ -156,7 +165,7 @@ def _cmd_request_get(req: V1RequestBase) -> V1ResponseBase:
     _validate_url(req.url)
     _validate_session_ttl(req)
     if req.postData is not None:
-        raise Exception("Cannot use 'postBody' when sending a GET request.")
+        raise Exception("Cannot use 'postData' when sending a GET request.")
     if req.returnRawHtml is not None:
         logging.warning("Request parameter 'returnRawHtml' was removed in FlareSolverr v2.")
     if req.download is not None:
@@ -197,17 +206,28 @@ def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     # rather than falling through to Chrome.
     engine = forced if forced in ('chrome', 'stealth') else config.default_engine().lower()
 
-    if req.session:
-        # Idempotent across both pools, not just the one this call would use: a
-        # fallback can leave the id live in the other one, and creating it again
-        # here opened a second browser under the same id and reported it as new.
-        for name in _available_engines():
-            if _pool_has(name, req.session):
-                return V1ResponseBase({
-                    "status": STATUS_OK,
-                    "message": "Session already exists.",
-                    "session": req.session
-                })
+    if not req.session:
+        req.session = str(uuid1())
+    with creating(req.session, wait=config.stealth_start_timeout()):
+        return _create_session(req, engine)
+
+
+def _create_session(req: V1RequestBase, engine: str) -> V1ResponseBase:
+    # Idempotent across both pools, not just the one this call would use: a
+    # fallback can leave the id live in the other one, and creating it again
+    # here opened a second browser under the same id and reported it as new.
+    for name in _available_engines():
+        if _pool_has(name, req.session):
+            if differs_from_session_proxy(req.session, req.proxy):
+                # Reporting success would leave the client sure of an exit its
+                # requests do not use.
+                raise Exception("Session '%s' already exists with another proxy, or with none. Call "
+                                "sessions.destroy first." % req.session)
+            return V1ResponseBase({
+                "status": STATUS_OK,
+                "message": "Session already exists.",
+                "session": req.session
+            })
 
     if engine == 'stealth':
         if STEALTH_ENGINE is None:
@@ -246,12 +266,13 @@ def _cmd_sessions_list(req: V1RequestBase) -> V1ResponseBase:
 
 def _cmd_sessions_destroy(req: V1RequestBase) -> V1ResponseBase:
     session_id = req.session
-    existed = SESSIONS_STORAGE.destroy(session_id)
+    # Both pools: an engine fallback can have created a browser under the same id
+    # in the other one, and stopping at the first hit would leave it running
+    # until the reaper notices.
+    stores = [SESSIONS_STORAGE]
     if STEALTH_ENGINE is not None:
-        # Always try both pools: an engine fallback can have created a browser
-        # under the same id in the other one, and stopping at the first hit would
-        # leave it running until the reaper notices.
-        existed = STEALTH_ENGINE.destroy_session(session_id) or existed
+        stores.append(STEALTH_ENGINE.session_store)
+    existed = destroy(session_id, stores)
 
     if not existed:
         raise Exception("The session doesn't exist.")
@@ -453,16 +474,16 @@ def _engine_plan(req: V1RequestBase) -> list:
     return order
 
 
-def _looks_challenged(result: SolveResult) -> bool:
-    """Heuristic: does the returned HTML still look like an unsolved challenge?
-
-    Catches the known failure where an engine reports success but hands back the
-    "Just a moment..." page. Only applies when full HTML was returned.
-    """
-    return detection.looks_like_challenge_html(result.response)
-
-
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
+    if not req.session:
+        return _try_engines(req, method)
+    # Settled before the first engine runs. Destroying the session meanwhile
+    # forgets its proxy, and the fallback engine then went out without one.
+    with arriving(req.session, req.proxy) as req.proxy:
+        return _try_engines(req, method)
+
+
+def _try_engines(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     """Solve ``req``, trying each planned engine within one shared budget.
 
     ``maxTimeout`` is how long the caller is willing to wait for an answer, so it
@@ -483,6 +504,8 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     order = _engine_plan(req)
     host = _host_of(req)
 
+    # Set by an engine once the site may have acted on this request's form.
+    req.post_sent = False
     last_error = None
     # A result an engine did return, that only looked unsolved. Kept so running
     # out of budget hands it back rather than turning it into an error.
@@ -503,11 +526,19 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             # checkbox anyway, so the request is answered rather than refused.
             logging.info("Engine '%s' reaches a Turnstile checkbox on its own; "
                          "the tabs_till_verify count is not needed", engine.name)
-        share = remaining if is_last else remaining / (len(order) - i)
+        # The wait comes after the solve and in one piece: split along with the
+        # rest, one longer than an engine's share could never finish.
+        wait = min(budget.wait_seconds(req), remaining)
+        share = wait + (remaining - wait) / (len(order) - i)
         try:
             result = engine.solve(req, method, share)
         except Exception as e:
             last_error = e
+            if req.post_sent:
+                # Another engine would submit the form a second time, and an
+                # earlier engine's challenge page would read as "not sent".
+                raise Exception(f"{e} (the POST may have reached the site, "
+                                "so it was not sent again)") from e
             if is_last:
                 if last_result is not None:
                     # An earlier engine did return a page, it just looked
@@ -522,8 +553,8 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
                             engine.name, e, order[i + 1].name)
             continue
 
-        challenged = _looks_challenged(result)
-        if not is_last and challenged:
+        challenged = result.is_challenged
+        if not is_last and challenged and not req.post_sent:
             last_error = Exception(f"Engine '{engine.name}' returned an unsolved challenge page")
             last_result = result
             logging.info("Engine '%s' returned an unsolved challenge page; falling back to '%s'...",
@@ -531,7 +562,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
             continue
 
         if challenged:
-            # The last engine, with nothing left to fall back to. The page goes
+            # The last engine, or a POST that must not be repeated. The page goes
             # back to the caller, but it is not a clearance, so the memory must
             # not learn this engine for the host: doing so sent every later
             # request to the engine that failed.

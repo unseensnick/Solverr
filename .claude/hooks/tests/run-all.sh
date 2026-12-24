@@ -88,6 +88,12 @@ run_case() {
   check_subs "expect_stdout_not_contains" "$out_file" "yes"
   check_subs "expect_stderr_contains"     "$err_file" "no"
 
+  # A fixture that expects no output is an allow, and a hook that asks also exits 0.
+  if [[ "$expect_exit" == 0 ]] && jq -e '(.expect_stdout_contains // []) == []' "$fixture" >/dev/null &&
+    grep -qF '"permissionDecision"' "$out_file"; then
+    ok=0
+  fi
+
   if [[ $ok -eq 1 ]]; then
     printf '  PASS  %s :: %s\n' "$hook_name" "$name"
     PASS=$((PASS+1))

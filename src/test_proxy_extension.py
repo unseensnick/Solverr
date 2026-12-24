@@ -114,6 +114,38 @@ class DiskAndFeatureFlagsTest(unittest.TestCase):
         self.assertIn('OptimizationGuideOnDeviceModel', switch.split('=', 1)[1].split(','))
 
 
+class StartupBrowserTest(unittest.TestCase):
+
+    def test_the_user_agent_is_read_through_the_configured_proxy(self):
+        with patch.object(utils, "USER_AGENT", None), \
+                patch.dict(os.environ, {"PROXY_URL": "http://p:1", "PROXY_USERNAME": "u",
+                                        "PROXY_PASSWORD": "secret"}), \
+                patch.object(utils, "get_webdriver", side_effect=RuntimeError) as launch, \
+                self.assertRaises(Exception):
+            utils.get_user_agent()
+        # Without the login, so a stealth-only setup does not come to depend on
+        # Chrome loading the extension.
+        self.assertEqual(launch.call_args.args[0], {"url": "http://p:1"})
+
+
+class ProxySpellingTest(unittest.TestCase):
+
+    def test_a_login_in_the_url_gets_the_extension_and_stays_off_argv(self):
+        flags = _launch_flags({"url": "http://user:S3CRET@p:1"})
+        self.assertIn("--proxy-server=http://p:1", flags)
+        self.assertTrue(any(flag.startswith("--load-extension=") for flag in flags))
+        self.assertNotIn("S3CRET", " ".join(flags))
+
+    def test_the_extension_gets_the_login_however_it_is_given(self):
+        for proxy, login in (({"url": "http://user:S3CRET@p:1"}, ("user", "S3CRET")),
+                             ({"url": "http://p:1", "username": "user"}, ("user", ""))):
+            with self.subTest(proxy=proxy), \
+                    patch.object(utils, "create_proxy_extension", return_value="dir") as create:
+                _launch_flags(proxy)
+                create.assert_called_once_with({"url": "http://p:1", "username": login[0],
+                                                "password": login[1]})
+
+
 def _launch_flags(proxy=None):
     """The arguments get_webdriver hands Chrome, with no browser launched."""
     seen = {}
@@ -206,6 +238,17 @@ class ExtensionLoadTest(unittest.TestCase):
         driver = _TargetsDriver([[self.WORKER]])
         self.launch(lambda options=None, **kwargs: driver.opened(options))
         self.assertIn('--proxy-server=http://p:1', driver.arguments)
+
+    def test_the_browser_does_not_hold_the_engine_until_every_image_has_loaded(self):
+        seen = []
+
+        def chrome(options=None, **_kwargs):
+            seen.append(options.to_capabilities()["pageLoadStrategy"])
+            raise RuntimeError("not launching a browser in a test")
+
+        with self.assertRaises(RuntimeError):
+            self.launch(chrome)
+        self.assertEqual(seen, ["eager"])
 
     def test_webrtc_may_not_go_around_the_proxy(self):
         plain = {"url": "http://p:1"}

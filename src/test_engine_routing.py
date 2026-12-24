@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 import flaresolverr_service
+import sessions
+from detection import looks_like_challenge_html
 from dtos import V1RequestBase
 from engines.base import SolveResult
 
@@ -30,6 +32,7 @@ class FakeEngine:
         result = SolveResult()
         result.url = "https://example-site.tld/"
         result.response = self.response
+        result.is_challenged = looks_like_challenge_html(self.response)
         result.message = "Challenge solved!"
         return result
 
@@ -168,6 +171,20 @@ class SessionsCreate(unittest.TestCase):
             res = self.create(stealth, engine="stealth", session="s")
 
         self.assertEqual(res.message, "Session already exists.")
+
+    def test_an_open_session_is_not_reported_as_having_a_proxy_it_does_not_use(self):
+        proxy = {"url": "http://residential:1"}
+        for used, asked, refused in ((None, proxy, True), ({"url": "http://other:1"}, proxy, True),
+                                     (proxy, {"url": "http://residential:1/"}, False),
+                                     (proxy, None, False)):
+            with self.subTest(used=used, asked=asked), \
+                    patch.dict(sessions._PROXY_BY_ID, {"s": used}, clear=True), \
+                    patch.object(flaresolverr_service, "_pool_has", lambda _name, _sid: True):
+                if refused:
+                    with self.assertRaisesRegex(Exception, "another proxy"):
+                        self.create(FakeStealth(), session="s", proxy=asked)
+                else:
+                    self.create(FakeStealth(), session="s", proxy=asked)
 
 
 if __name__ == "__main__":

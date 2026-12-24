@@ -18,18 +18,25 @@ import time
 SOLVE_MARGIN_SECONDS = 3
 
 
-def solve_deadline(started: float, timeout: float) -> float:
+def wait_seconds(req) -> float:
+    """How long the page is left alone after the solve, which `returnOnlyCookies` skips."""
+    return 0 if req.returnOnlyCookies else max(0, req.waitInSeconds or 0)
+
+
+def solve_deadline(started: float, timeout: float, wait: float = 0) -> float:
     """The monotonic time an engine must stop solving by.
 
     `started` and `timeout` are in the caller's own monotonic clock, which is
     `time.monotonic()` on the request thread and the event loop's clock on the
-    stealth engine; only the arithmetic is shared.
+    stealth engine; only the arithmetic is shared. `wait` is what `waitInSeconds`
+    needs after the solve: spent on solving, it would leave the page no time to be
+    waited for, and the other engine none to try.
 
     Never returns less than a second of solving, even on a budget smaller than
     the margin: a request that cannot finish is still worth one attempt, and the
-    outer cap stops it either way.
+    engine's own cap on the solve stops it either way.
     """
-    return started + max(1.0, timeout - SOLVE_MARGIN_SECONDS)
+    return started + max(1.0, timeout - wait - SOLVE_MARGIN_SECONDS)
 
 
 def remaining_share(started: float, timeout: float) -> float:
@@ -42,6 +49,6 @@ def remaining_share(started: float, timeout: float) -> float:
     to come out of the share rather than sit beside it.
 
     Never returns less than a second: a request that cannot finish is still
-    worth the attempt, and the controller's own deadline stops it either way.
+    worth the attempt, at the price of answering up to a second late.
     """
     return max(1.0, timeout - (time.monotonic() - started))

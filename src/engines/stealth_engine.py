@@ -12,11 +12,12 @@ import base64
 import importlib
 import logging
 import math
+import os
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import timedelta
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 from typing import List, Optional, Tuple
 
 from invisible_playwright._pw.async_api import Page as VendoredPage
@@ -28,6 +29,7 @@ import assembly
 import budget
 import config
 import geo
+import paid_captcha
 import pipeline
 import redact
 import utils
@@ -35,7 +37,8 @@ from async_runtime import get_runtime
 from detection import INTERSTITIAL_SELECTORS, TURNSTILE_SELECTORS
 from dtos import V1RequestBase
 from engines.base import Engine, SolveResult
-from postform import build_post_html, require_an_answer
+from postform import (FORM_CONTENT_TYPE, build_post_html, data_form_url, form_url,
+                      is_form_page, is_https_upgrade, require_an_answer)
 from sessions import SessionStore
 
 # Best-effort settle waits are bounded; the hard navigation cap comes from the
@@ -94,9 +97,19 @@ _CLICK_COOLDOWN_SECONDS = 4
 # began with only the response margin left and never finished.
 _API_SOLVE_SECONDS = 30
 
+# How long leaving a challenged page may take. It is a blank page being opened.
+_LEAVE_SECONDS = 3.0
+
 # How long a browser gets to shut down. Generous because cutting the teardown
 # short is worse than waiting: the step that reaps the browser process runs last.
 _CLOSE_TIMEOUT_SECONDS = 60
+# How long an answer waits for its browser to close. Most take well under a
+# second, but now and then Firefox ignores being told to, and the library gives
+# it half a minute before ending it: measured with the page long since read.
+_CLOSE_WAIT_SECONDS = 3
+
+# How long a session's browser gets to say it is still there.
+_ALIVE_SECONDS = 5
 _POLL_SECONDS = 1.5
 
 # Cloudflare drops the challenge markup while it issues the next round, so a
@@ -116,6 +129,9 @@ _RELOAD_ROOM_SECONDS = 8
 
 # How a goto fails when the page it was leaving navigates by itself: the first
 # when the other document lands first, the second when this one is cancelled.
+# Errors that mean no connection was made, so nothing was sent on one.
+_NEVER_CONNECTED = ("NS_ERROR_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_HOST",
+                    "NS_ERROR_PROXY_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_PROXY_HOST")
 _INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
 
 # Only Firefox's own network error page links this stylesheet.
@@ -141,6 +157,11 @@ _PLAYWRIGHT_COOKIE_KEYS = ("name", "value", "url", "domain", "path", "expires",
                            "httpOnly", "secure", "sameSite")
 
 
+def _is_pdf(response) -> bool:
+    media_type = response.headers.get("content-type", "").split(";", 1)[0]
+    return media_type.strip().lower() == "application/pdf"
+
+
 def _to_client_cookies(cookies: list) -> list:
     """Playwright cookies to the shape FlareSolverr clients expect.
 
@@ -157,6 +178,10 @@ def _to_client_cookies(cookies: list) -> list:
             cookie["expiry"] = int(expires)
         converted.append(cookie)
     return converted
+
+
+# The longest a browser keeps a cookie: 400 days.
+_MAX_COOKIE_SECONDS = 400 * 24 * 3600
 
 
 def _to_playwright_cookies(cookies: list, url: str) -> list:
@@ -178,12 +203,15 @@ def _to_playwright_cookies(cookies: list, url: str) -> list:
     converted = []
     for cookie in cookies:
         translated = {k: v for k, v in cookie.items() if k in _PLAYWRIGHT_COOKIE_KEYS}
-        if "expires" not in translated and cookie.get("expiry") is not None:
+        if cookie.get("expiry") is not None:
             translated["expires"] = float(cookie["expiry"])
         if not translated.get("url"):
             if not translated.get("domain"):
                 translated["domain"] = host
             translated.setdefault("path", "/")
+        if "expires" in translated:
+            # Firefox refuses a later date, where Chrome shortens it.
+            translated["expires"] = min(translated["expires"], time.time() + _MAX_COOKIE_SECONDS)
         converted.append(translated)
     return converted
 
@@ -191,6 +219,12 @@ def _to_playwright_cookies(cookies: list, url: str) -> list:
 async def _present(page, selector) -> bool:
     """Whether a selector matches, as the shared verdict rule expects it."""
     return await page.query_selector(selector) is not None
+
+
+def _looks(page) -> dict:
+    """How the shared page rules (pipeline.py) read `page`."""
+    return {pipeline.Look.TITLE: lambda _arg: page.title(),
+            pipeline.Look.SELECTOR: lambda selector: _present(page, selector)}
 
 
 async def _value(value):
@@ -231,6 +265,8 @@ class StealthContext:
         self.context = None
         self.page = None
         self.user_agent = ""
+        # No request has used it yet, so it holds no open connection to a site.
+        self.is_unused = True
 
     async def start(self):
         # Resolved here, not left to the library: handing it a concrete zone
@@ -296,6 +332,21 @@ class StealthContext:
                 logging.debug("stealth browser teardown failed", exc_info=True)
 
 
+def _make_graphics_folder() -> None:
+    """Create the folder Firefox's graphics library keeps its shared memory in.
+
+    Each browser creates it when it is missing, and crashes when another one got
+    there first: measured as two of the three started at once in a new container.
+    The browser library drops XDG_RUNTIME_DIR, which would name another folder.
+    """
+    if not hasattr(os, "getuid"):
+        return
+    try:
+        os.makedirs(f"/tmp/xdg-runtime-mesa-{os.getuid()}", mode=0o700, exist_ok=True)
+    except OSError:
+        logging.warning("Could not create the stealth browser's graphics folder", exc_info=True)
+
+
 class StealthEngine(Engine):
     name = "stealth"
     # Clicks the checkbox by coordinate, so it needs no tab count to reach one.
@@ -304,23 +355,27 @@ class StealthEngine(Engine):
     def __init__(self):
         self._runtime = get_runtime()
         self._sessions = SessionStore(build=self._start_context,
-                                      teardown=self._close_context)
+                                      teardown=self._close_context,
+                                      is_alive=self._is_context_alive)
         # How long the request on this thread may spend launching a browser.
         # A session's browser is launched from inside SessionStore.get, which
         # fixes the signature, so the share reaches _start_context this way.
         self._launch_budget = threading.local()
+        _make_graphics_folder()
 
     # ---- session registry (controller-facing) -------------------------------
     #
     # Every rule below lives in sessions.SessionStore, shared with the Chrome
     # engine: idempotent creation, the in-use mark that keeps the reaper off a
     # live browser, TTL expiry, idle reaping and the cap. This engine supplies
-    # only how to start and close what a session holds.
+    # only how to start, check and close what a session holds.
 
     def _start_context(self, proxy: Optional[dict]) -> "StealthContext":
         ctx = StealthContext(geo.proxy_to_config(proxy))
-        allowed = min(getattr(self._launch_budget, "seconds", None) or config.stealth_start_timeout(),
-                      config.stealth_start_timeout())
+        time_left = getattr(self._launch_budget, "time_left", None)
+        allowed = config.stealth_start_timeout()
+        if time_left is not None:
+            allowed = min(allowed, time_left())
         try:
             self._runtime.run(ctx.start(), timeout=allowed)
         except Exception:
@@ -329,8 +384,23 @@ class StealthEngine(Engine):
             raise
         return ctx
 
+    def _is_context_alive(self, ctx: "StealthContext") -> bool:
+        async def answers():
+            # browser.is_connected() stays true for a killed browser (measured).
+            await ctx.context.cookies()
+            return not ctx.page.is_closed()
+
+        try:
+            return self._runtime.run(answers(), timeout=_ALIVE_SECONDS)
+        except Exception:
+            return False
+
     def _close_context(self, ctx: "StealthContext") -> None:
-        self._close_bounded(ctx)
+        """Close a browser, waiting for it only as long as that usually takes."""
+        closing = threading.Thread(target=self._close_bounded, args=(ctx,), name="stealth-close",
+                                   daemon=True)
+        closing.start()
+        closing.join(_CLOSE_WAIT_SECONDS)
 
     def _close_bounded(self, ctx: "StealthContext") -> None:
         """Close a context, and say so when the cap cuts the teardown short.
@@ -345,6 +415,8 @@ class StealthEngine(Engine):
         except FuturesTimeout:
             logging.warning("stealth browser did not shut down within %ss; a browser process "
                             "may be left behind", _CLOSE_TIMEOUT_SECONDS)
+        except Exception:
+            logging.debug("stealth ctx teardown failed", exc_info=True)
 
     def session_ids(self) -> List[str]:
         return self._sessions.session_ids()
@@ -357,8 +429,9 @@ class StealthEngine(Engine):
         session, fresh = self._sessions.create(session_id, proxy)
         return session.session_id, fresh
 
-    def destroy_session(self, session_id: str) -> bool:
-        return self._sessions.destroy(session_id)
+    @property
+    def session_store(self) -> SessionStore:
+        return self._sessions
 
     def reap_idle(self, ttl: timedelta) -> List[str]:
         return self._sessions.reap_idle(ttl)
@@ -374,14 +447,10 @@ class StealthEngine(Engine):
         # launch was bounded only by STEALTH_START_TIMEOUT, and a per-request one
         # could take a full share of its own before the solve clock started.
         started = time.monotonic()
-        self._launch_budget.seconds = timeout
+        self._launch_budget.time_left = lambda: budget.remaining_share(started, timeout)
         own_ctx = False
-        # get() hands the session over already marked in use, so the reaper and
-        # the cap cannot close the browser under this request. Released in the
-        # finally below, exactly as the Chrome engine does it.
-        in_use = None
-        # The session lock this request holds, released in the finally below.
-        locked = None
+        # The session this request holds, given back in the finally below.
+        session = None
         ctx = None
         # Inside the try, exactly as the Chrome engine does it: a session whose
         # browser fails to launch used to escape unwrapped, so the client got a
@@ -390,15 +459,14 @@ class StealthEngine(Engine):
         try:
             if req.session:
                 ttl = timedelta(minutes=req.session_ttl_minutes) if req.session_ttl_minutes else None
-                session, _ = self._sessions.get(req.session, ttl, req.proxy)
-                in_use = session
-                # One request at a time on this browser, the same rule the
-                # Chrome engine follows, taken before the context's own lock so
-                # the wait happens on the request thread and counts against the
-                # share rather than queueing up on the event loop.
-                if not session.lock.acquire(timeout=budget.remaining_share(started, timeout)):
-                    raise Exception("Timed out waiting for session '%s' to be free." % req.session)
-                locked = session.lock
+                # One request at a time on a session's browser, taken before the
+                # context's own lock so the wait happens on the request thread
+                # and counts against the share rather than queueing up on the
+                # event loop.
+                session, _ = self._sessions.borrow(
+                    req.session, ttl, req.proxy, lambda: budget.remaining_share(started, timeout))
+                # For the engine that may take over, as in the Chrome engine.
+                req.proxy = session.proxy
                 ctx = session.payload
             else:
                 ctx = StealthContext(geo.proxy_to_config(req.proxy))
@@ -417,16 +485,11 @@ class StealthEngine(Engine):
         except Exception as e:
             raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
         finally:
-            self._launch_budget.seconds = None
-            if locked is not None:
-                locked.release()
-            if in_use is not None:
-                self._sessions.end_use(in_use)
+            self._launch_budget.time_left = None
+            if session is not None:
+                self._sessions.give_back(session)
             if own_ctx and ctx is not None:
-                try:
-                    self._close_bounded(ctx)
-                except Exception:
-                    logging.debug("stealth ctx teardown failed", exc_info=True)
+                self._close_context(ctx)
 
     async def _do_solve(self, req: V1RequestBase, ctx: StealthContext, method: str,
                         timeout: float) -> SolveResult:
@@ -449,6 +512,7 @@ class StealthEngine(Engine):
                                   method: str, timeout: float) -> SolveResult:
         page = ctx.page
         started = asyncio.get_running_loop().time()
+        is_first_use, ctx.is_unused = ctx.is_unused, False
 
         disable_media = utils.get_config_disable_media()
         if req.disableMedia is not None:
@@ -458,6 +522,21 @@ class StealthEngine(Engine):
         # page.goto() return value is not enough: after a solved challenge the real
         # document arrives in a later navigation.
         main_response = None
+        # The last one to arrive. A 204 or a download never becomes the page.
+        arrived = None
+        # How many pages have been shown.
+        shown = 0
+        # The form's request, while the browser has not shown an answer to it.
+        unanswered = None
+        # The form's own request, and why the browser could not even connect.
+        form_request = None
+        no_connection = None
+        # The shown page last seen standing in front of the site, form in hand.
+        held_by = None
+        times_sent = 0
+        # The site itself answered the form with a redirect.
+        was_passed_on = False
+        crashed = set()
         instrumented = []
 
         async def instrument(target):
@@ -474,19 +553,80 @@ class StealthEngine(Engine):
                 await target.route("**/*", block_handler)
 
             def remember_main_response(response):
-                nonlocal main_response
+                nonlocal arrived
                 try:
                     # is_navigation_request() first: reading .frame raises for a
                     # request issued before its frame exists (a Turnstile iframe
                     # does this), and an exception here surfaces on an unrelated
                     # later call.
-                    if response.request.is_navigation_request() and response.frame is target.main_frame:
-                        main_response = response
+                    if response.request.is_navigation_request() and response.frame is target.main_frame \
+                            and not is_form_page(response.url):
+                        arrived = response
                 except Exception:
                     logging.debug("could not classify a response", exc_info=True)
 
-            target.on("response", remember_main_response)
-            instrumented.append((target, block_handler, remember_main_response))
+            def follow_form(request):
+                """Note a form on its way: a cleared challenge sends it on by itself."""
+                nonlocal unanswered, form_request, was_passed_on, times_sent
+                try:
+                    if not request.is_navigation_request() or request.frame is not target.main_frame:
+                        return
+                    source = request.redirected_from
+                    if source is not None and source.method == "POST" \
+                            and not is_https_upgrade(source.url, request.url):
+                        was_passed_on = True
+                    if request.method == "POST" and method == "POST":
+                        unanswered = request
+                        times_sent += 1
+                        form_request = form_request or request
+                        req.post_sent = True
+                except Exception:
+                    logging.debug("could not classify a request", exc_info=True)
+
+            def note_failure(request):
+                """Tell a form that never left from one that may have arrived.
+
+                Only for a browser's first request: Firefox sends a form again
+                when a connection it kept open breaks, and reports the last try,
+                "connection refused" for one the site did get.
+                """
+                nonlocal no_connection
+                if is_first_use and request is form_request and request.failure in _NEVER_CONNECTED:
+                    no_connection = request.failure
+
+            def note_crash(_page):
+                crashed.add(target)
+
+            def note_shown(frame):
+                """The answer replaced the page. Its headers alone do not: the
+                challenge is still what a look at the page finds."""
+                nonlocal main_response, shown, unanswered
+                # The event also comes when a script only rewrites the address,
+                # so it has to match a response that was not shown yet.
+                if frame is target.main_frame and arrived is not main_response \
+                        and urldefrag(target.url).url == urldefrag(arrived.url).url:
+                    main_response, unanswered = arrived, None
+                    shown += 1
+
+            handlers = {"response": remember_main_response, "request": follow_form,
+                        "framenavigated": note_shown, "requestfailed": note_failure,
+                        "crash": note_crash}
+            for event, handler in handlers.items():
+                target.on(event, handler)
+            instrumented.append((target, block_handler, handlers))
+
+        async def load_form(target, address):
+            try:
+                await target.goto(address, wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
+            except Exception as e:
+                # The answer may arrive before the form page has finished loading.
+                if any(sign in str(e) for sign in _INTERRUPTED):
+                    return
+                if not address.startswith("data:"):
+                    raise
+                # The message quotes the form, field values included, and is logged.
+                raise Exception(
+                    f"The POST form could not be submitted: {type(e).__name__}") from None
 
         async def submit_form(target):
             """Submit the POST and wait for the site's answer to replace the form.
@@ -499,7 +639,7 @@ class StealthEngine(Engine):
                 try:
                     ours = request is None or (request.is_navigation_request()
                                                and request.frame is target.main_frame)
-                    if ours and target.url.startswith("data:"):
+                    if ours and is_form_page(target.url):
                         limit.reschedule(asyncio.get_running_loop().time() + _NO_PAGE_SECONDS)
                 except Exception:
                     logging.debug("could not classify a dropped request", exc_info=True)
@@ -507,34 +647,74 @@ class StealthEngine(Engine):
             def downloaded(_download):
                 give_up()
 
+            nonlocal is_first_use
+            served = False
+
+            async def serve_form(route):
+                nonlocal served
+                if served:
+                    await route.continue_()  # this one is for the site
+                    return
+                action, shown = urlsplit(req.url), urlsplit(route.request.url)
+                if action.scheme != shown.scheme:
+                    # An https page may not post to http without a warning.
+                    action = action._replace(scheme=shown.scheme, netloc=shown.netloc)
+                markup = build_post_html(action.geturl(), req.postData)
+                served = req.post_sent = True
+                await route.fulfill(content_type=FORM_CONTENT_TYPE, body=markup)
+
+            # Matched by path: the browser rewrites the rest of the address, case,
+            # port and an upgrade to https included.
+            await target.route(is_form_page, serve_form)
             try:
                 async with asyncio.timeout(None) as limit:
                     # Before the form loads, because it submits itself at once.
                     target.on("requestfailed", give_up)
                     target.on("download", downloaded)
-                    try:
-                        await target.goto("data:text/html;charset=utf-8," + build_post_html(req.url, req.postData),
-                                          wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
-                    except Exception as e:
-                        # The answer may arrive before the form page has finished
-                        # loading. Any other message quotes the form, field values
-                        # included, and is logged.
-                        if not any(sign in str(e) for sign in _INTERRUPTED):
-                            raise Exception(
-                                f"The POST form could not be submitted: {type(e).__name__}") from None
+                    form = form_url(req.url)
+                    await load_form(target, form)
+                    # Not served, it went to the site and may have left a
+                    # connection open, which note_failure rules out.
+                    is_first_use = is_first_use and served
+                    if not served and urlsplit(target.url).scheme != urlsplit(form).scheme:
+                        # A site known to be https-only: the browser redirects
+                        # itself there, past the route.
+                        await load_form(target, form.replace("http:", "https:", 1))
+                    if not served:
+                        # The site's own service worker answered for the address,
+                        # which this browser offers no way around.
+                        logging.debug("the POST form was not served; using a data: page")
+                        req.post_sent = True
+                        await load_form(target, data_form_url(req.url, req.postData))
                     # The form page is a loaded document too, so a load state alone is
                     # met before the submit has gone anywhere and a slow answer left
                     # the form itself to be returned as the page.
-                    await target.wait_for_url(lambda url: not url.startswith("data:"),
+                    await target.wait_for_url(lambda url: not is_form_page(url),
                                               wait_until="commit", timeout=0)
             except TimeoutError:
                 require_an_answer(method, target.url)
             finally:
+                if no_connection:
+                    req.post_sent = False
+                await target.unroute(is_form_page, serve_form)
                 target.remove_listener("requestfailed", give_up)
                 target.remove_listener("download", downloaded)
+            if no_connection:
+                raise Exception(f"Navigation failed: {no_connection}")
+
+        async def get(target, address, **wait):
+            # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap,
+            # except that a site that never loads must not use up waitInSeconds.
+            left = budget.solve_deadline(started, timeout, budget.wait_seconds(req)) \
+                - asyncio.get_running_loop().time()
+            wait["timeout"] = max(1000, left * 1000) if budget.wait_seconds(req) else 0
+            if await target.goto(address, **wait) is None and "#" in address:
+                # Already on this address, so the browser only scrolled. Not a
+                # reload: that repeats the POST an earlier request left there.
+                await target.goto("about:blank")
+                await target.goto(address, **wait)
 
         async def navigate(target, wait_until="domcontentloaded"):
-            # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap.
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
             # which a Cloudflare-gated API endpoint can hold open past the timeout.
             if method == "POST":
@@ -545,28 +725,105 @@ class StealthEngine(Engine):
                     logging.debug("post-submit load wait timed out")
             else:
                 try:
-                    await target.goto(req.url, wait_until=wait_until, timeout=0)
+                    await get(target, req.url, wait_until=wait_until)
                 except Exception as e:
-                    # An earlier POST's form still loading in this session is
-                    # quoted here, field values included.
+                    # An earlier POST's data: form still loading in this session
+                    # is quoted here, field values included.
                     if '"data:' not in str(e):
-                        raise
+                        raise Exception(redact.browser_error(e)) from None
                     raise Exception(f"Navigation failed: {_INTERRUPTED[0]}") from None
+
+        async def set_cookies(cookies):
+            try:
+                await ctx.context.add_cookies(_to_playwright_cookies(cookies, req.url))
+            except Exception as e:
+                # What follows the brace is every cookie, value included.
+                raise Exception("The browser refused the cookies: " + str(e).split("{", 1)[0]) from None
+
+        def was_redirected():
+            """Whether the page shown was asked for without the form."""
+            return main_response is not None and main_response.request.method != "POST"
+
+        def is_held():
+            """Whether a page in front of the site has the form and can still send it."""
+            return held_by == shown and unanswered is None
+
+        async def note_delivery(seen):
+            """Record whether the form got past Cloudflare to the site."""
+            nonlocal held_by
+            if method == "POST":
+                async def redirected(_arg):
+                    return was_passed_on or was_redirected()
+
+                looked_at = None
+                # Again when the page changed meanwhile: the look was at the old one.
+                while looked_at != shown:
+                    looked_at = shown
+                    delivered = await self._past_navigation(lambda: pipeline.run_async(
+                        {**_looks(page), pipeline.Look.REDIRECTED: redirected},
+                        kernel=pipeline.post_delivered, found=seen))
+                held_by = None if delivered else looked_at
+
+        def may_load_again():
+            """Whether the page can be asked for again without a second order."""
+            return method != "POST" or was_redirected() or is_held()
+
+        async def has_browser():
+            try:
+                await ctx.context.cookies()
+                return True
+            except Exception:
+                logging.debug("the browser is gone", exc_info=True)
+                return False
+
+        async def abandon(target):
+            """Leave a page that still holds the form, so it cannot send it later.
+
+            A challenge that clears passes the form on, and by then another
+            engine or tab may have submitted it too. False when it may have.
+            """
+            sent_before = times_sent
+            try:
+                async with asyncio.timeout(_LEAVE_SECONDS):
+                    # A page that crashed, or whose browser did, sends nothing more.
+                    while not target.is_closed() and target not in crashed \
+                            and await has_browser():
+                        try:
+                            await target.goto("about:blank")
+                            break
+                        except Exception:
+                            # The page went somewhere itself; try again from there.
+                            logging.debug("could not leave a challenged page", exc_info=True)
+                            await asyncio.sleep(0.1)
+            except TimeoutError:
+                return False
+            return times_sent == sent_before
+
+        async def load_again(target, address, **wait):
+            """Load `address`, the page being shown, once `may_load_again` allows it."""
+            if method == "POST" and was_redirected():
+                await get(target, address, **wait)
+            else:
+                await navigate(target, **wait)
 
         async def reload(deadline):
             """Load the challenged page again, giving up quietly at the deadline."""
+            await note_delivery(pipeline.Verdict.CHALLENGE)
+            if not may_load_again():
+                return
+
             async def load():
                 try:
                     # "commit", because a challenge page was measured holding
                     # domcontentloaded back for as long as it stayed unsolved.
-                    if method == "POST" and main_response is not None \
-                            and main_response.request.method != "POST":
-                        # The site took the form and sent the browser on, so only
-                        # the page it led to is stuck. Submitting again would
-                        # place the same order twice.
-                        await page.goto(page.url, wait_until="commit", timeout=0)
-                    else:
+                    if is_held():
+                        # Left first: the challenge may clear at any moment and
+                        # send its own copy of the form.
+                        if not await abandon(page):
+                            raise Exception("The challenge let the form through on its own")
                         await navigate(page, wait_until="commit")
+                    else:
+                        await load_again(page, page.url, wait_until="commit")
                 except Exception as e:
                     # The old page cleared just as it was being replaced.
                     if not any(sign in str(e) for sign in _INTERRUPTED):
@@ -599,6 +856,7 @@ class StealthEngine(Engine):
             nonlocal click, page
             if click is None:
                 target = await ctx.context.new_page()
+                address = page.url
                 # Registered before the solver is prepared: preparing it can
                 # raise or be cancelled, and the teardown below only closes what
                 # is registered, so the page stayed open in a session's context.
@@ -608,23 +866,24 @@ class StealthEngine(Engine):
                                         attempt_delay=1)
                 click = (target, solver_cm, await solver_cm.__aenter__())
                 await instrument(target)
+                if method == "POST":
+                    if not may_load_again() or not await abandon(page):
+                        raise Exception("The challenge let the form through on its own")
                 page = target
-                await navigate(target)
+                await load_again(target, address, wait_until="domcontentloaded")
             return click[2]
 
         try:
             await instrument(page)
-            logging.debug(f"Navigating to... {req.url}")
+            logging.debug("Navigating to... %s", redact.url(req.url))
 
             # The navigate-then-cookies-then-navigate order is shared with the
             # Chrome engine (pipeline.py); only the two steps below are this
             # engine's.
             await pipeline.run_async(
                 {pipeline.Step.NAVIGATE: lambda _arg: navigate(page),
-                 pipeline.Step.SET_COOKIES:
-                     lambda cookies: ctx.context.add_cookies(
-                         _to_playwright_cookies(cookies, req.url))},
-                kernel=pipeline.approach, req=req)
+                 pipeline.Step.SET_COOKIES: set_cookies},
+                kernel=pipeline.approach, req=req, method=method)
 
             if utils.get_config_log_html():
                 logging.debug(f"Response HTML:\n{await page.content()}")
@@ -632,8 +891,11 @@ class StealthEngine(Engine):
             kind, is_turnstile = await self._detect_settled(
                 page, kernel=pipeline.settled_verdict)
 
+            await note_delivery({"denied": pipeline.Verdict.DENIED,
+                                 "challenge": pipeline.Verdict.CHALLENGE,
+                                 "none": pipeline.Verdict.NONE}[kind])
             if kind == "denied":
-                raise Exception(pipeline.BLOCKED_MESSAGE)
+                raise pipeline.Blocked()
 
             if kind == "challenge":
                 captcha_type = (CaptchaType.CLOUDFLARE_TURNSTILE if is_turnstile
@@ -645,7 +907,7 @@ class StealthEngine(Engine):
                 # outer wait_for fire first and turn a clean "still challenged"
                 # verdict (which the controller can retry on the other engine) into
                 # a timeout error.
-                deadline = budget.solve_deadline(started, timeout)
+                deadline = budget.solve_deadline(started, timeout, budget.wait_seconds(req))
                 if config.api_solver_enabled():
                     # Leave the escalation room to work, but only when there is
                     # room for both. It is a network round trip to the provider
@@ -661,18 +923,31 @@ class StealthEngine(Engine):
                 # clears itself, and a widget is clicked by coordinate, so neither
                 # needs the solver's init scripts. Only the paid escalation below
                 # does, and it moves to the throwaway page for them.
-                solved = await self._wait_until_cleared(page, deadline, reload)
+                try:
+                    solved = await self._wait_until_cleared(page, deadline, reload)
+                except pipeline.Blocked:
+                    # It stands where the challenge did, in front of the site.
+                    await note_delivery(pipeline.Verdict.DENIED)
+                    raise
+                await note_delivery(pipeline.Verdict.NONE if solved
+                                    else pipeline.Verdict.CHALLENGE)
 
                 # Escalate to the paid CAPTCHA API only if configured and still
                 # stuck. The budget for it was kept back above.
-                if not solved and config.api_solver_enabled():
+                if not solved and config.api_solver_enabled() and may_load_again():
                     logging.info("Escalating to paid CAPTCHA API solver (%s)...",
                                  config.captcha_provider())
                     await open_click_page()
-                    await self._api_solve(page, captcha_type)
+                    await self._api_solve(page, captcha_type, ctx.proxy_config)
                     solved = (await self._detect_settled(page))[0] != "challenge"
+                    await note_delivery(pipeline.Verdict.NONE if solved
+                                    else pipeline.Verdict.CHALLENGE)
 
-                if not solved:
+                # A widget nobody could solve on a page of the site's own is no
+                # reason to withhold the page: Chrome returns it too.
+                if not solved and (await pipeline.run_async(
+                        _looks(page), kernel=pipeline.verdict,
+                        turnstile_is_a_challenge=False))[0] is pipeline.Verdict.CHALLENGE:
                     raise Exception("Challenge still present after solving attempts")
                 # Let the post-challenge navigation to the real page settle before
                 # we read the content. Both states, because the destination is a
@@ -693,8 +968,8 @@ class StealthEngine(Engine):
                         await page.wait_for_load_state(state, timeout=min(_NETWORKIDLE_MS, left_ms))
                     except Exception:
                         logging.debug("post-solve %s wait timed out", state)
-                logging.info("Challenge solved!")
-                message = "Challenge solved!"
+                message = "Challenge solved!" if solved else "The Turnstile widget was not solved"
+                logging.info(message)
             else:
                 if method == "POST":
                     # navigate() stops waiting early because a challenge page can
@@ -703,8 +978,23 @@ class StealthEngine(Engine):
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
 
-            await self._raise_on_error_page(page)
-            require_an_answer(method, page.url)
+            async def check():
+                await self._raise_on_error_page(page)
+                require_an_answer(method, page.url)
+                await self._past_navigation(
+                    lambda: pipeline.run_async(_looks(page), kernel=pipeline.still_allowed))
+
+            async def document():
+                # A page that moved on during `waitInSeconds` may be half here.
+                # chromedriver holds its reads back until a page is parsed.
+                left = budget.solve_deadline(started, timeout) - asyncio.get_running_loop().time()
+                try:
+                    # Never 0, which would mean no limit.
+                    await page.wait_for_load_state(
+                        "domcontentloaded", timeout=max(1, min(_NETWORKIDLE_MS, int(left * 1000))))
+                except Exception:
+                    logging.debug("the page was read before it was parsed", exc_info=True)
+                return shown
 
             async def user_agent():
                 if not ctx.user_agent:
@@ -722,7 +1012,7 @@ class StealthEngine(Engine):
                 # Firefox opens a PDF in its viewer, so page.content() would hand
                 # back the viewer rather than the file. This is the one read where
                 # the two engines genuinely differ in what they can produce.
-                pdf = await self._pdf_body(page, main_response)
+                pdf = None if req.returnOnlyCookies else await self._pdf_body(page, main_response)
                 if pdf is not None:
                     return pdf, "application/pdf"
                 return await page.content(), None
@@ -758,29 +1048,38 @@ class StealthEngine(Engine):
                 assembly.Read.USER_AGENT: user_agent,
                 assembly.Read.TOKEN: token,
                 assembly.Read.HEADERS: headers,
+                assembly.Read.DOCUMENT: document,
                 assembly.Read.WAIT: lambda: asyncio.sleep(req.waitInSeconds),
+                assembly.Read.CHECK: check,
                 assembly.Read.BODY: body,
                 assembly.Read.SCREENSHOT: page.screenshot,
                 assembly.Read.COOKIES: cookies,
             })
         finally:
-            for target, block_handler, response_handler in instrumented:
-                target.remove_listener("response", response_handler)
-                if block_handler is not None:
+            try:
+                # Until here no other engine may send the form, so that one cut
+                # off before it is done cannot let two of them do it.
+                if method == "POST" and is_held() and await abandon(page):
+                    req.post_sent = False
+            finally:
+                for target, block_handler, handlers in instrumented:
+                    for event, handler in handlers.items():
+                        target.remove_listener(event, handler)
+                    if block_handler is not None:
+                        try:
+                            await target.unroute("**/*", block_handler)
+                        except Exception:
+                            logging.debug("unroute failed", exc_info=True)
+                if click is not None:
                     try:
-                        await target.unroute("**/*", block_handler)
+                        if click[1] is not None:
+                            await click[1].__aexit__(None, None, None)
                     except Exception:
-                        logging.debug("unroute failed", exc_info=True)
-            if click is not None:
-                try:
-                    if click[1] is not None:
-                        await click[1].__aexit__(None, None, None)
-                except Exception:
-                    logging.debug("click solver teardown failed", exc_info=True)
-                try:
-                    await click[0].close()
-                except Exception:
-                    logging.debug("click page teardown failed", exc_info=True)
+                        logging.debug("click solver teardown failed", exc_info=True)
+                    try:
+                        await click[0].close()
+                    except Exception:
+                        logging.debug("click page teardown failed", exc_info=True)
 
     async def _pdf_body(self, page, main_response) -> Optional[str]:
         """Base64 of the raw PDF when the page is a PDF document, else None.
@@ -791,12 +1090,14 @@ class StealthEngine(Engine):
         """
         if main_response is None:
             return None
-        content_type = main_response.headers.get("content-type", "")
-        if not content_type.lower().startswith("application/pdf"):
+        if not _is_pdf(main_response):
             return None
         try:
             data = await main_response.body()
         except Exception:
+            if main_response.request.method != "GET":
+                # Asking again would be another request, with another answer.
+                raise Exception("The PDF the site answered with is no longer available") from None
             logging.debug("PDF body no longer buffered, refetching", exc_info=True)
             data = await self._refetch_pdf(page, main_response)
         if data is None:
@@ -817,7 +1118,7 @@ class StealthEngine(Engine):
         """
         try:
             fetched = await page.request.fetch(main_response.url)
-            if fetched.ok and fetched.headers.get("content-type", "").lower().startswith("application/pdf"):
+            if fetched.ok and _is_pdf(fetched):
                 return await fetched.body()
             logging.warning("PDF refetch answered %s (%s); returning the viewer page instead",
                             fetched.status, fetched.headers.get("content-type", "unknown"))
@@ -849,11 +1150,11 @@ class StealthEngine(Engine):
             kind, has_widget = await self._detect_settled(page)
             token = None
             if kind == "denied":
-                raise Exception(pipeline.BLOCKED_MESSAGE)
+                raise pipeline.Blocked()
             if kind == "challenge":
                 if logging.getLogger().isEnabledFor(logging.DEBUG):
                     logging.debug("challenge still present (title=%r, url=%s)",
-                                  await page.title(), page.url)
+                                  await page.title(), redact.url(page.url))
                 if has_widget:
                     token = await self._turnstile_token(page)
                     # A standalone Turnstile widget stays in the DOM after solving,
@@ -1026,7 +1327,7 @@ class StealthEngine(Engine):
             logging.debug("turnstile token read raced a navigation", exc_info=True)
             return None
 
-    async def _api_solve(self, page, captcha_type) -> None:
+    async def _api_solve(self, page, captcha_type, proxy_config) -> None:
         """Solve via a paid 2captcha-compatible service (2captcha / CapSolver / ...).
 
         Only reached when CAPTCHA_SOLVER + CAPTCHA_API_KEY are set and free
@@ -1035,15 +1336,7 @@ class StealthEngine(Engine):
         the throwaway click page, since preparing this solver also injects init
         scripts that must not outlive the request.
         """
-        try:
-            from twocaptcha.async_solver import AsyncTwoCaptcha
-        except Exception as e:
-            raise Exception("CAPTCHA API solver unavailable (twocaptcha not installed): " + str(e))
-
-        client = AsyncTwoCaptcha(
-            apiKey=config.captcha_api_key(),
-            server=config.captcha_api_server(),
-        )
+        client = paid_captcha.client(config.captcha_api_key(), config.captcha_api_server(), proxy_config)
         async with TwoCaptchaSolver(
             framework=FrameworkType.PLAYWRIGHT,
             page=page,
@@ -1089,9 +1382,7 @@ class StealthEngine(Engine):
                 logging.debug("networkidle wait timed out")
 
         found, is_turnstile, _reason = await pipeline.run_async({
-            pipeline.Look.TITLE: lambda _arg: page.title(),
-            pipeline.Look.SELECTOR: lambda selector: _present(page, selector),
-            pipeline.Step.SETTLE: settle,
+            **_looks(page), pipeline.Step.SETTLE: settle,
         }, kernel=kernel, turnstile_is_a_challenge=self.presses_checkbox_unaided)
         if found is pipeline.Verdict.DENIED:
             return "denied", False

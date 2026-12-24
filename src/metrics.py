@@ -1,7 +1,6 @@
 import logging
 
 from prometheus_client import Counter, Histogram, start_http_server
-import time
 
 REQUEST_COUNTER = Counter(
     name='flaresolverr_request',
@@ -16,17 +15,10 @@ REQUEST_DURATION = Histogram(
 )
 
 
-def serve(port):
-    start_http_server(port=port)
-    while True:
-        time.sleep(600)
-
-
 def start_metrics_http_server(prometheus_port: int):
+    try:
+        start_http_server(port=prometheus_port)
+    except (OSError, OverflowError) as e:
+        logging.error("Could not serve the Prometheus exporter on port %s: %s", prometheus_port, e)
+        return
     logging.info(f"Serving Prometheus exporter on http://0.0.0.0:{prometheus_port}/metrics")
-    from threading import Thread
-    Thread(
-        target=serve,
-        kwargs=dict(port=prometheus_port),
-        daemon=True,
-    ).start()

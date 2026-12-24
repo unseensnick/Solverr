@@ -4,7 +4,7 @@ _Doc map: [README.md](README.md)._
 
 A website can compare the language and the clock a browser reports with the country its IP address is in. If they disagree, that is a sign of a bot. So Solverr gives both engines the same language and timezone, worked out together from the same place.
 
-**Out of the box you need to set nothing.** Solverr looks up the IP address the browser connects from (through your proxy, if you use one), works out that address's country, and picks a matching language and timezone. It does this once and reuses the answer, so both engines always report the same country.
+**Out of the box you need to set nothing.** Solverr looks up the IP address the browser connects from (through your proxy, if you use one), works out that address's country, and picks a matching language and timezone. It reuses the answer for `SESSION_TTL_MINUTES`, but at least five minutes, before it looks again. Both engines share it, so they report the same country.
 
 Set something here only when you need a specific result.
 
@@ -14,16 +14,16 @@ They layer on top of each other:
 
 | You set | The browser gets | Looks up the IP? |
 | ------- | ---------------- | ---------------- |
-| nothing | Language and timezone from the IP address | once per proxy |
+| nothing | Language and timezone from the IP address | yes, per proxy |
 | `BROWSER_GEO=de-DE` | German, `Europe/Berlin` | no |
-| `LANG=de-DE` | German, timezone still from the IP address | once per proxy |
-| `BROWSER_TIMEZONE=Europe/Berlin` | `Europe/Berlin`, language still from the IP address | once per proxy, for the language |
+| `LANG=de-DE` | German, timezone still from the IP address | yes, per proxy |
+| `BROWSER_TIMEZONE=Europe/Berlin` | `Europe/Berlin`, language still from the IP address | yes, per proxy, for the language |
 | `BROWSER_TIMEZONE=Europe/Berlin` and `LANG=de-DE` | `Europe/Berlin`, German | no |
-| `BROWSER_TIMEZONE=auto` | From the IP address, ignoring any `BROWSER_GEO` | once per proxy |
+| `BROWSER_TIMEZONE=auto` | From the IP address, ignoring any `BROWSER_GEO` | yes, per proxy |
 
 `LANG` and `BROWSER_TIMEZONE` each win over `BROWSER_GEO` for their own half. So `BROWSER_GEO=en-US` with `BROWSER_TIMEZONE=America/Chicago` gives American English on Chicago time. Set both halves and the language and timezone need no lookup; set one and only the other half is looked up.
 
-"Once per proxy" means once per proxy account, not per proxy server. Residential proxy providers choose the exit country through the username, so two accounts on the same server each get their own country.
+"Per proxy" means per proxy account, not per proxy server. Residential proxy providers choose the exit country through the username, so two accounts on the same server each get their own country.
 
 ### `BROWSER_GEO`
 

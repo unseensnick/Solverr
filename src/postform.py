@@ -1,34 +1,43 @@
-"""Build the auto-submitting HTML form used to emulate a POST navigation.
+"""The auto-submitting form that turns a `request.post` into a page load.
 
 Shared by both engines so a `request.post` behaves identically whether solved by
 Chrome/Selenium or Camoufox/Playwright. Ported from FlareSolverr's original
-`_post_request`.
+`_post_request`, which loaded the form from a `data:` URL.
 
-**Both engines navigate to this markup as a `data:text/html,` URL**, which is why
-every field is percent-encoded with `quote()` and not merely HTML-escaped. The
-browser URL-decodes the whole document before the HTML parser ever sees it, so a
-value carrying a bare `%` or `#` would otherwise be re-read as an escape sequence
-or truncate the document at the fragment. Measured against a live echo service: a
-value of `100% off` and one of `a#b` both survive with `quote()` and neither does
-without it. That decode is also what undoes the encoding again, so the field
-reaches the server as the caller wrote it. The action URL needs the same
-treatment: it used to be escaped only, so a URL carrying a `%` or a `#` was
-re-read by that decode and the form posted somewhere else.
+**The browser is given the form as a page of the site it posts to.** Each engine
+answers the request for `form_url` itself rather than fetching it from the site.
+A form on a `data:` page belongs to no site: it sent `Origin: null` and left out
+every SameSite cookie, the login a session holds among them.
 """
+import secrets
 from html import escape
-from urllib.parse import unquote, quote
+from urllib.parse import parse_qsl, quote, urlsplit
+
+FORM_CONTENT_TYPE = "text/html; charset=utf-8"
+# Not guessable, so that no site has a page there or redirects to it: the browser
+# would be given the form again, and submit it again.
+FORM_PATH = "/solverr-form-" + secrets.token_hex(8)
 
 
-def _attr(text: str) -> str:
-    """`text` as an attribute value that survives the browser's URL decode.
+def form_url(url: str) -> str:
+    """The address the form for `url` is served from, on the same origin."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{FORM_PATH}"
 
-    HTML-escaped first and percent-encoded second, because that is the order the
-    browser undoes them in: it URL-decodes the whole document, and only then
-    parses the markup. Escaping after encoding leaves a quote written as %22,
-    which the decode turns back into a quote before the parser sees it, and that
-    closes the attribute.
-    """
-    return quote(escape(text, quote=True))
+
+def is_form_page(url: str) -> bool:
+    """Whether `url` is the form itself rather than anything the site served."""
+    return url.startswith("data:") or urlsplit(url).path == FORM_PATH
+
+
+def is_https_upgrade(source: str, target: str) -> bool:
+    """Whether a redirect only repeats the address over https."""
+    return source.startswith("http://") and target == "https://" + source[len("http://"):]
+
+
+def data_form_url(url: str, post_data: str) -> str:
+    """The form as a page of its own, for a browser that cannot be given one."""
+    return "data:text/html;charset=utf-8," + quote(build_post_html(url, post_data))
 
 
 def require_an_answer(method: str, url: str) -> None:
@@ -37,35 +46,24 @@ def require_an_answer(method: str, url: str) -> None:
     A 204 or a download answers without a page, which leaves the browser on the
     form, and the form would be returned as the site's page.
     """
-    if method == "POST" and url.startswith("data:"):
+    if method == "POST" and is_form_page(url):
         raise Exception("The site answered the POST without a page")
 
 
 def build_post_html(url: str, post_data: str) -> str:
-    post_form = f'<form id="hackForm" action="{_attr(url)}" method="POST">'
-    query_string = post_data if post_data and post_data[0] != '?' else post_data[1:] if post_data else ''
-    pairs = query_string.split('&')
-    for pair in pairs:
-        parts = pair.split('=', 1)
-        # noinspection PyBroadException
-        try:
-            name = unquote(parts[0])
-        except Exception:
-            name = parts[0]
-        if name == 'submit':
-            continue
-        # noinspection PyBroadException
-        try:
-            value = unquote(parts[1]) if len(parts) > 1 else ''
-        except Exception:
-            value = parts[1] if len(parts) > 1 else ''
-        post_form += f'<input type="text" name="{_attr(name)}" value="{_attr(value)}"><br>'
-    post_form += '</form>'
-    return f"""
-        <!DOCTYPE html>
-        <html>
-        <body>
-            {post_form}
-            <script>document.getElementById('hackForm').submit();</script>
-        </body>
-        </html>"""
+    # JSON can carry half a surrogate pair, which has no UTF-8 form to send.
+    post_data = (post_data or "").encode("utf-8", "replace").decode("utf-8")
+    # Hidden rather than text: a text input drops the line breaks in its value.
+    fields = "".join(
+        f'<input type="hidden" name="{escape(name)}" value="{escape(value)}">'
+        for name, value in parse_qsl(post_data.removeprefix("?"), keep_blank_values=True))
+    # The referrer policy keeps the made-up path out of the Referer. submit() is
+    # taken from the prototype because a field named "submit" replaces the form's.
+    return f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="referrer" content="strict-origin"></head>
+<body>
+<form id="hackForm" action="{escape(url)}" method="POST">{fields}</form>
+<script>HTMLFormElement.prototype.submit.call(document.getElementById('hackForm'));</script>
+</body>
+</html>"""

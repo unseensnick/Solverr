@@ -73,6 +73,33 @@ class ProxyShapeTest(unittest.TestCase):
         with self.assertRaises(Exception):
             geo.proxy_to_config("http://url.example.com")
 
+    def test_an_address_that_is_not_one_is_refused_without_quoting_it(self):
+        for url in ("p.tld:8080:user:S3CRET", "http://p.tld:8080:user:S3CRET", "ftp://p.tld:1",
+                    "http://user:S3/CRET@p.tld:1", "http=p.tld:80;https=q.tld:80", "http://p.tld:1/x",
+                    "direct://", "http://my host:80", "http://p.tld,direct://"):
+            with self.subTest(url=url), self.assertRaises(Exception) as caught:
+                geo.proxy_to_config({"url": url})
+            self.assertIn("must look like", str(caught.exception))
+            self.assertNotIn("CRET", str(caught.exception))
+
+    def test_a_login_in_the_url_moves_to_its_own_fields(self):
+        self.assertEqual(geo.proxy_to_config({"url": "socks5://us%40er:p%2Fw@[::1]:8080/"}),
+                         {"server": "socks5://[::1]:8080", "username": "us@er", "password": "p/w"})
+
+    def test_the_separate_fields_win_over_a_login_in_the_url(self):
+        cfg = geo.proxy_to_config({"url": "http://a:b@p:1", "username": "u", "password": "p"})
+        self.assertEqual((cfg["username"], cfg["password"]), ("u", "p"))
+
+    def test_other_names_for_a_socks_proxy_are_understood(self):
+        # curl's names for a proxy that looks names up, which these always do.
+        for written, meant in (("socks", "socks5"), ("socks5h", "socks5"), ("socks4a", "socks4")):
+            with self.subTest(written=written):
+                self.assertEqual(geo.proxy_to_config({"url": written + "://p:1"}),
+                                 {"server": meant + "://p:1"})
+
+    def test_an_address_without_a_scheme_is_http(self):
+        self.assertEqual(geo.proxy_to_config({"url": "p.tld:8080"}), {"server": "http://p.tld:8080"})
+
     def test_blank_url_is_refused(self):
         with self.assertRaises(Exception):
             geo.proxy_to_config({"url": "   "})
@@ -534,7 +561,7 @@ class EnvProxyTest(unittest.TestCase):
         # It used to fail every request, which was at least loud; now the
         # traffic quietly leaves on the server's own address instead.
         config._warned_empty_proxy = False
-        with _env(PROXY_URL=''), self.assertLogs(level='WARNING') as logs:
+        with _env(PROXY_URL=' '), self.assertLogs(level='WARNING') as logs:
             config.env_proxy()
             config.env_proxy()
         self.assertEqual(len(logs.output), 1)
@@ -570,7 +597,7 @@ class EnvProxyInjectionTest(unittest.TestCase):
         class _Res:
             __error_500__ = False
 
-        def handler(req):
+        def handler(req, _unreadable):
             seen['proxy'] = req.proxy
             return _Res()
 

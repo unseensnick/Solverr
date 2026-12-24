@@ -9,12 +9,14 @@ import tempfile
 import time
 import urllib.parse
 
+from func_timeout import FunctionTimedOut, func_timeout
+from selenium.common import UnexpectedAlertPresentException
 from selenium.webdriver.chrome.webdriver import WebDriver
 import undetected_chromedriver as uc
 
 import config
 import geo
-import redact
+from socks4 import Socks4Relay
 
 FLARESOLVERR_VERSION = None
 PLATFORM_VERSION = None
@@ -24,21 +26,25 @@ USER_AGENT = None
 XVFB_DISPLAY = None
 PATCHED_DRIVER_PATH = None
 
+# How long a session's browser gets to say it is still there. One that takes
+# longer has a command stuck in its driver, so it could not be used either.
+_ALIVE_SECONDS = 5
+
 # Ten seconds for the proxy extension's service worker to start after launch.
 _EXTENSION_POLL_SECONDS = 0.1
 _EXTENSION_LOAD_POLLS = 100
 
 
 def get_config_log_html() -> bool:
-    return os.environ.get('LOG_HTML', 'false').lower() == 'true'
+    return config.env_bool('LOG_HTML', False)
 
 
 def get_config_headless() -> bool:
-    return os.environ.get('HEADLESS', 'true').lower() == 'true'
+    return config.env_bool('HEADLESS', True)
 
 
 def get_config_disable_media() -> bool:
-    return os.environ.get('DISABLE_MEDIA', 'false').lower() == 'true'
+    return config.env_bool('DISABLE_MEDIA', False)
 
 
 def get_flaresolverr_version() -> str:
@@ -164,9 +170,16 @@ def create_proxy_extension(proxy: dict) -> str:
 def get_webdriver(proxy: dict = None) -> WebDriver:
     global PATCHED_DRIVER_PATH, USER_AGENT
     logging.debug('Launching web browser...')
+    proxy_config = geo.proxy_to_config(proxy)
 
     # undetected_chromedriver
     options = uc.ChromeOptions()
+    # By default chromedriver holds back every command until each image has
+    # loaded. Measured on a challenged site: its page was ready 0.3 s after the
+    # challenge cleared, and one advert image held the driver for 2 to 10 s, now
+    # and then past the request's whole share. The engine waits for the rest of
+    # a page itself, for a limited time.
+    options.page_load_strategy = 'eager'
     options.add_argument('--no-sandbox')
     options.add_argument('--window-size=1920,1080')
     options.add_argument('--disable-search-engine-choice-screen')
@@ -209,7 +222,7 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # change language depending on which engine answered it. Sent as the
     # "tag, base" pair a desktop browser sends, since --accept-lang is passed
     # through verbatim and a single-element navigator.languages stands out.
-    language = geo.browser_language(geo.proxy_to_config(proxy))
+    language = geo.browser_language(proxy_config)
     options.add_argument('--accept-lang=%s' % geo.accept_language(language))
     # Added after the pair, and deliberately: undetected_chromedriver derives
     # Chrome's --lang from the last argument whose name contains "lang", and
@@ -228,26 +241,28 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     if USER_AGENT is not None:
         options.add_argument('--user-agent=%s' % USER_AGENT)
 
-    if proxy and 'url' in proxy:
+    if proxy_config:
         # WebRTC otherwise sends UDP around the proxy, and hands the page itself
         # the real address. The older --force-webrtc-ip-handling-policy spelling
         # was measured to do nothing on Chromium 156.
         options.add_argument('--webrtc-ip-handling-policy=disable_non_proxied_udp')
 
     proxy_extension_dir = None
-    if proxy and all(key in proxy for key in ['url', 'username', 'password']):
-        proxy_extension_dir = create_proxy_extension(proxy)
-        # The extension supplies the credentials; the switch is what keeps a
-        # request from going around the proxy. Without it a late or missing
-        # extension sent traffic direct and reported success, where this way it
-        # meets the proxy's 407. Host and port only: argv is readable.
-        parsed_proxy = urllib.parse.urlparse(proxy['url'])
-        options.add_argument(_proxy_switch('%s://%s' % (
-            parsed_proxy.scheme, parsed_proxy.netloc.rsplit('@', 1)[-1])))
-    elif proxy and 'url' in proxy:
-        proxy_url = proxy['url']
-        logging.debug("Using webdriver proxy: %s", redact.proxy_url(proxy_url))
-        options.add_argument(_proxy_switch(proxy_url))
+    relay = None
+    if proxy_config:
+        server = proxy_config["server"]
+        logging.debug("Using webdriver proxy: %s", server)
+        if server.startswith("socks4:"):
+            relay = Socks4Relay(server, proxy_config.get("username"))
+            server = relay.url
+        # Without the switch a late or missing extension sent traffic direct and
+        # reported success, where this way it meets the proxy's 407.
+        options.add_argument(_proxy_switch(server))
+        if relay is None and ("username" in proxy_config or "password" in proxy_config):
+            # The switch cannot carry a login, so an extension supplies it.
+            proxy_extension_dir = create_proxy_extension({
+                "url": server, "username": proxy_config.get("username", ""),
+                "password": proxy_config.get("password", "")})
 
     # Everything from here on is inside the try because the extension directory
     # holds the proxy username and password in plaintext, and every step below
@@ -300,18 +315,29 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
 
         if proxy_extension_dir is not None:
             _await_proxy_extension(driver)
+    except BaseException:
+        if relay is not None:
+            relay.close()
+        raise
     finally:
         if proxy_extension_dir is not None:
             try:
                 shutil.rmtree(proxy_extension_dir)
             except Exception:
                 logging.debug("proxy extension cleanup failed", exc_info=True)
+    if relay is not None:
+        _close_with(driver, relay)
 
     # save the patched driver to avoid re-downloads
     if driver_exe_path is None:
-        PATCHED_DRIVER_PATH = os.path.join(driver.patcher.data_path, driver.patcher.exe_name)
-        if PATCHED_DRIVER_PATH != driver.patcher.executable_path:
-            shutil.copy(driver.patcher.executable_path, PATCHED_DRIVER_PATH)
+        saved_path = os.path.join(driver.patcher.data_path, driver.patcher.exe_name)
+        try:
+            if saved_path != driver.patcher.executable_path:
+                shutil.copy(driver.patcher.executable_path, saved_path)
+            PATCHED_DRIVER_PATH = saved_path
+        except OSError:
+            # The browser runs either way; the next launch downloads it again.
+            logging.warning("Could not keep the patched chromedriver", exc_info=True)
 
     # selenium vanilla
     # options = webdriver.ChromeOptions()
@@ -322,6 +348,18 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # driver = webdriver.Chrome(options=options)
 
     return driver
+
+
+def _close_with(driver: WebDriver, relay: Socks4Relay) -> None:
+    quit_browser = driver.quit
+
+    def quit_both():
+        try:
+            quit_browser()
+        finally:
+            relay.close()
+
+    driver.quit = quit_both
 
 
 def _await_proxy_extension(driver: WebDriver) -> None:
@@ -436,7 +474,10 @@ def get_user_agent(driver=None) -> str:
     own_driver = driver is None
     try:
         if own_driver:
-            driver = get_webdriver()
+            # On the configured proxy, because a browser sends requests of its own.
+            # Without the login, which this needs no answer from the proxy for.
+            proxy = geo.proxy_to_config(config.env_proxy())
+            driver = get_webdriver(proxy and {"url": proxy["server"]})
         USER_AGENT = driver.execute_script("return navigator.userAgent")
         # Fix for Chrome 117 | https://github.com/FlareSolverr/FlareSolverr/issues/910
         USER_AGENT = re.sub('HEADLESS', '', USER_AGENT, flags=re.IGNORECASE)
@@ -445,9 +486,32 @@ def get_user_agent(driver=None) -> str:
         raise Exception("Error getting browser User-Agent. " + str(e))
     finally:
         if own_driver and driver is not None:
-            if PLATFORM_VERSION == "nt":
-                driver.close()
-            driver.quit()
+            quit_driver(driver)
+
+
+def quit_driver(driver: WebDriver) -> None:
+    """Close a Selenium driver. The extra close() is a Windows-only quirk kept
+    from upstream: quit() alone leaves the window behind there."""
+    try:
+        if PLATFORM_VERSION == "nt":
+            driver.close()
+    except Exception:
+        logging.debug("could not close the browser window", exc_info=True)
+    finally:
+        driver.quit()
+
+
+def is_driver_alive(driver: WebDriver) -> bool:
+    """Whether the driver still has a browser and a page to load things in."""
+    try:
+        # Answered by the browser itself, so a page busy with its own scripts
+        # does not hold it up, and it fails for a crashed page as well.
+        func_timeout(_ALIVE_SECONDS, driver.execute_cdp_cmd, ("Browser.getVersion", {}))
+        return True
+    except UnexpectedAlertPresentException:
+        return True  # a dialog the last page left open; the driver closed it
+    except (Exception, FunctionTimedOut):
+        return False
 
 
 def start_xvfb_display():

@@ -38,6 +38,8 @@ services:
       # the one you want downloads served from first.
       - PASSTHROUGH_ALLOWED_HOSTS=example-site.tld
     shm_size: 512mb                              # keep: the browsers need the extra shared memory
+    volumes:
+      - config:/config                           # keep: which sessions had a proxy of their own
     restart: unless-stopped
 
   prowlarr:
@@ -52,3 +54,6 @@ services:
     ports:
       - "9696:9696"                              # the Prowlarr web page
     restart: unless-stopped
+
+volumes:
+  config:

@@ -7,9 +7,15 @@ rather than answered on whichever engine happened to be the default.
 
 Run: PYTHONPATH=src uv run --no-project python -m unittest test_request_validation
 """
+import io
 import os
 import unittest
+from unittest.mock import patch
 
+from bottle import request
+
+import config
+import flaresolverr
 import flaresolverr_service
 from dtos import V1RequestBase
 from dtos import validate_request_types
@@ -39,6 +45,54 @@ class UrlSchemeTest(unittest.TestCase):
     def test_missing_url_is_rejected(self):
         with self.assertRaisesRegex(Exception, "Request parameter 'url' is mandatory"):
             _validate_url(None)
+
+
+class CookieShape(unittest.TestCase):
+    """Neither engine can set these, and one of them logged every value."""
+
+    def refused(self, cookie):
+        with self.assertRaises(Exception) as caught:
+            validate_request_types(V1RequestBase({"cookies": [cookie]}))
+        self.assertNotIn("S3CRET", str(caught.exception))
+        return str(caught.exception)
+
+    def test_a_cookie_without_a_text_name_and_value_is_refused(self):
+        for cookie in ({"name": "a", "value": 1}, {"value": "S3CRET"}, {"S3CRET": "x"}):
+            with self.subTest(cookie=cookie):
+                self.assertIn("'value'", self.refused(cookie))
+
+    def test_an_unknown_same_site_is_refused(self):
+        self.assertIn("'Lax'", self.refused({"name": "a", "value": "S3CRET", "sameSite": "lax"}))
+
+    def test_an_expiry_that_is_not_a_time_is_refused(self):
+        for key in ("expires", "expiry"):
+            with self.subTest(key=key):
+                self.assertIn("seconds", self.refused({"name": "a", "value": "S3CRET", key: "Wed, 21 Oct"}))
+
+    def test_an_empty_attribute_counts_as_left_out(self):
+        # Chrome's driver fails on a null, with no message at all.
+        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "sameSite": None,
+                                          "expires": None, "expiry": None}]})
+        validate_request_types(req)
+        self.assertEqual(req.cookies, [{"name": "a", "value": "1"}])
+
+    def test_an_expiry_is_passed_on_in_whole_seconds(self):
+        req = V1RequestBase({"cookies": [{"name": "a", "value": "1", "expiry": "1893456000.7"}]})
+        validate_request_types(req)
+        self.assertEqual(req.cookies[0]["expiry"], 1893456000)
+
+    def test_both_engines_get_one_expiry(self):
+        for sent, kept in (({"expires": 2}, {"expiry": 2}), ({"expires": 2, "expiry": 1}, {"expiry": 2}),
+                           ({"expires": -1}, {}), ({"expiry": -1}, {})):
+            with self.subTest(**sent):
+                req = V1RequestBase({"cookies": [{"name": "a", "value": "1", **sent}]})
+                validate_request_types(req)
+                self.assertEqual(req.cookies, [{"name": "a", "value": "1", **kept}])
+
+    def test_a_cookie_solverr_returned_is_accepted(self):
+        validate_request_types(V1RequestBase({"cookies": [
+            {"name": "a", "value": "1", "sameSite": "None", "expiry": 1893456000},
+            {"name": "b", "value": "", "sameSite": None}]}))
 
 
 class SessionTtl(unittest.TestCase):
@@ -233,6 +287,28 @@ class RequestTypesTest(unittest.TestCase):
     def test_a_boolean_is_not_accepted_as_a_number(self):
         with self.assertRaisesRegex(Exception, "Request parameter 'tabs_till_verify'"):
             self.check(tabs_till_verify=True)
+
+    def test_removed_parameters_are_ignored_whatever_they_hold(self):
+        validate_request_types(V1RequestBase(
+            {"cmd": "request.get", "userAgent": 5, "returnRawHtml": "no", "download": "false"}))
+
+    def test_a_body_that_is_not_an_object_gets_the_usual_error(self):
+        not_object = "The request body must be a JSON object."
+        for body, reason in ((b'["x"]', not_object), (b"[]", not_object), (b"5", not_object),
+                             (b"{broken", not_object), (b"[" * 50000, not_object),
+                             (b'{"postData": "' + b"a" * 110000 + b'"}',
+                              "The request body is larger than 100 KB.")):
+            with self.subTest(body=body[:20]):
+                request.bind({"REQUEST_METHOD": "POST", "CONTENT_TYPE": "application/json",
+                              "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)})
+                answer = flaresolverr.controller_v1()
+                self.assertEqual((answer["status"], answer["message"]),
+                                 ("error", "Error: " + reason))
+
+    def test_a_host_with_spaces_around_it_is_the_host(self):
+        for value, host in ((" 127.0.0.1 ", "127.0.0.1"), (" ", "0.0.0.0")):
+            with self.subTest(value=value), patch.dict(os.environ, {"HOST": value}):
+                self.assertEqual(config.listen_host(), host)
 
     def test_the_deprecated_headers_object_is_accepted(self):
         # Prowlarr's form POST sends this shape; the field is never read.

@@ -41,11 +41,13 @@ What sessions are: [How it works](how-it-works.md#sessions).
 
 ## Proxy
 
-Why a proxy helps: [Why your IP address matters most](how-it-works.md#why-your-ip-address-matters-most).
+You do not need any of these unless you have a proxy server to send Solverr's traffic through. Leave them out and Solverr connects from your own internet connection. This is not the [passthrough proxy](#passthrough-proxy), which is part of Solverr and needs none of them.
+
+Why a proxy can help: [Why your IP address matters most](how-it-works.md#why-your-ip-address-matters-most).
 
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |
-| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. A `proxy` sent with a request or a session takes its place. |
+| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. It is one address: `http`, `https`, `socks4` or `socks5` (`socks4a` and `socks5h` work too), a host and a port. If it is set to anything else, Solverr does not start: for example a list, `direct://` or `host:port:user:password`. A `proxy` sent with a request or a session takes its place. |
 | `PROXY_USERNAME` | none | The proxy's username. |
 | `PROXY_PASSWORD` | none | The proxy's password. |
 
@@ -56,13 +58,13 @@ Free clicking clears almost every challenge, Turnstile and managed ones included
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |
 | `CAPTCHA_SOLVER` | `none` | The provider: `none`, `2captcha`, `capsolver`, or another 2captcha-compatible service. |
-| `CAPTCHA_API_KEY` | none | Your API key. Nothing is ever sent to a provider unless this and `CAPTCHA_SOLVER` are both set. |
+| `CAPTCHA_API_KEY` | none | Your API key. Nothing is ever sent to a provider unless this and `CAPTCHA_SOLVER` are both set. Calls to it go through the request's proxy, which therefore has to be able to reach it. |
 | `CAPTCHA_API_URL` | provider default | The address of a 2captcha-compatible service, if not the provider's own. |
 | `CAPTCHA_API_MAX_ATTEMPTS` | `3` | How many times to ask the service for the answer. |
 
 ## Passthrough proxy
 
-A second port that hands solved pages straight to apps that would otherwise fetch the URL again themselves. Off by default. The full guide: [Passthrough proxy](passthrough.md).
+Solverr's own second port, not a proxy server you need to have. It hands solved pages straight to apps that would otherwise fetch the URL again themselves. Off by default, and it works without `PROXY_URL`. The full guide: [Passthrough proxy](passthrough.md).
 
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |
@@ -101,7 +103,7 @@ Out of the box, Solverr works out the browser's language and timezone from the I
 | -------- | ------- | ------------ |
 | `LOG_LEVEL` | `info` | `info`, or `debug` for detail. Attach a `debug` log to a bug report. |
 | `LOG_FILE` | none | Also write the log to this file, for example `/config/solverr.log`. |
-| `LOG_HTML` | `false` | Debugging only: write the HTML of every page to the log at `debug` level. |
+| `LOG_HTML` | `false` | Debugging only: write the HTML of every page to the log at `debug` level. Without it the log only says how large the page was. |
 | `HOST` / `PORT` | `0.0.0.0` / `8191` | The network interface and port the API listens on. `HOST` applies to the passthrough port too. Rarely changed under Docker. |
 | `PROMETHEUS_ENABLED` | `false` | Turn on the Prometheus metrics exporter. See [Prometheus metrics](#prometheus-metrics). |
 | `PROMETHEUS_PORT` | `8192` | The exporter's port. Publish it if you turn the exporter on. |

@@ -6,7 +6,8 @@ services:
       - "${PORT:-8191}:8191"
       # Passthrough proxy. Only needed to reach it from the host; containers on
       # the same Docker network reach it by service name without publishing.
-      # - "${PASSTHROUGH_PORT:-8888}:8888"
+      # To change the port, uncomment PASSTHROUGH_PORT under environment too.
+      # - "${PASSTHROUGH_PORT:-8888}:${PASSTHROUGH_PORT:-8888}"
     environment:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_HTML=${LOG_HTML:-false}
@@ -20,6 +21,7 @@ services:
       - SESSION_MAX=${SESSION_MAX:-20}
       - REAPER_INTERVAL_SECONDS=${REAPER_INTERVAL_SECONDS:-60}
       # --- Optional proxy (applies to both engines) ------------------------
+      # Only if you have a proxy server; the passthrough below does not need one.
       # - PROXY_URL=${PROXY_URL:-}
       # - PROXY_USERNAME=${PROXY_USERNAME:-}
       # - PROXY_PASSWORD=${PROXY_PASSWORD:-}
@@ -42,4 +44,11 @@ services:
     # browsers fail to start.
     # tmpfs:
     #   - /tmp:size=1g,mode=1777
+    # Which sessions had a proxy of their own. Without it, a request on one could
+    # go out from the server's own address after the container is replaced.
+    volumes:
+      - config:/config
     restart: unless-stopped
+
+volumes:
+  config:

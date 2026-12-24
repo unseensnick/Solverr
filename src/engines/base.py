@@ -34,6 +34,8 @@ class SolveResult:
     content_type: Optional[str] = None
     screenshot: Optional[str] = None
     turnstile_token: Optional[str] = None
+    # The page is still an unsolved challenge. For the controller, never serialized.
+    is_challenged: bool = False
 
 
 class Engine(ABC):

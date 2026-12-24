@@ -99,6 +99,21 @@ class PassthroughRoutingTest(unittest.TestCase):
         handler, _ = _run("/other-site.tld/x")
         self.assertEqual(handler.sent[0], 404)
 
+    def test_a_slash_inside_the_query_does_not_split_the_host(self):
+        self.assertEqual(passthrough._split_host("/a.tld?next=/details?x"), ("a.tld", "/?next=/details?x"))
+
+    def test_the_others_are_woken_before_a_slow_client_is_answered(self):
+        waiting = []
+
+        class Slow(_Recorder):
+            def _send(self, *answer):
+                waiting.append(dict(passthrough._inflight))
+
+        for solve in (_solver([]), mock.MagicMock(side_effect=Exception("blocked"))):
+            with self.subTest(solve=solve), mock.patch.object(passthrough, "_solve", solve):
+                Slow("/example-site.tld/slow")._handle()
+        self.assertEqual(waiting, [{}, {}])
+
     def test_a_page_whose_query_ends_in_a_static_extension_is_solved(self):
         _, calls = _run("/example-site.tld/search?callback=a.js")
         self.assertEqual(calls, [("https://example-site.tld/search?callback=a.js",

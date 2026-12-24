@@ -1,10 +1,37 @@
+import atexit
 import json
 import logging
 import os
+import shutil
+import signal
 import sys
+import tempfile
+import time
+
+
+def _remove_run_folder(folder: str) -> None:
+    """Delete this run's temporary files, while its browsers are still closing."""
+    gone = 0
+    for _ in range(40):
+        gone = 0 if os.path.exists(folder) else gone + 1
+        if gone == 8:
+            return
+        shutil.rmtree(folder, ignore_errors=True)
+        # Firefox makes its profile again to save its last settings, just
+        # after it was told to close. Kept short: Docker can kill us within 3s.
+        time.sleep(0.1)
+
+
+if __name__ == "__main__":
+    # Every browser profile goes in a folder of this run's own. A stopped
+    # container never closed its browsers, so their profiles stayed in /tmp and
+    # piled up with each restart. Before the other imports, because Python runs
+    # exit handlers last to first and multiprocessing has files in there too.
+    tempfile.tempdir = os.environ["TMPDIR"] = tempfile.mkdtemp(prefix="solverr-")
+    atexit.register(_remove_run_folder, tempfile.tempdir)
 
 import certifi
-from bottle import run, response, Bottle, request, ServerAdapter
+from bottle import run, response, Bottle, HTTPError, request, ServerAdapter
 
 from bottle_plugins.error_plugin import error_plugin
 from bottle_plugins.logger_plugin import logger_plugin
@@ -12,6 +39,7 @@ from bottle_plugins import prometheus_plugin
 import config
 from dtos import V1RequestBase
 import flaresolverr_service
+import redact
 import utils
 
 
@@ -56,8 +84,18 @@ def controller_v1():
     """
     Controller v1
     """
-    data = request.json or {}
-    if not data.get('proxy'):
+    unreadable = "The request body must be a JSON object."
+    try:
+        data = request.json
+    except (HTTPError, RecursionError) as e:
+        data = ""
+        if getattr(e, "status_code", None) == 413:
+            # bottle's own limit, which FlareSolverr has as well.
+            unreadable = f"The request body is larger than {request.MEMFILE_MAX // 1024} KB."
+    if data is None:
+        data = {}
+    is_object = isinstance(data, dict)
+    if is_object and not data.get('proxy'):
         # One reader for the proxy environment (config.env_proxy), shared with
         # the startup lookup and the passthrough. Upstream read PROXY_URL here
         # itself and only checked that it was set, so PROXY_URL= (empty, the
@@ -67,8 +105,8 @@ def controller_v1():
         if env_proxy is not None:
             logging.info('Using the proxy from the environment')
             data['proxy'] = env_proxy
-    req = V1RequestBase(data)
-    res = flaresolverr_service.controller_v1_endpoint(req)
+    req = V1RequestBase(data) if is_object else None
+    res = flaresolverr_service.controller_v1_endpoint(req, unreadable)
     if res.__error_500__:
         response.status = 500
     return utils.object_to_dict(res)
@@ -91,13 +129,15 @@ if __name__ == "__main__":
     os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
     # validate configuration
-    log_level = os.environ.get('LOG_LEVEL', 'info').upper()
-    log_file = os.environ.get('LOG_FILE', None)
+    log_level = (os.environ.get('LOG_LEVEL', '').strip() or 'info').upper()
+    log_file = os.environ.get('LOG_FILE', '').strip() or None
     log_html = utils.get_config_log_html()
     headless = utils.get_config_headless()
-    server_host = os.environ.get('HOST', '0.0.0.0')
-    server_port = int(os.environ.get('PORT', 8191))
+    server_host = config.listen_host()
+    server_port = config.env_int('PORT', 8191)
 
     # configure logger
     logger_format = '%(asctime)s %(levelname)-8s %(message)s'
@@ -136,6 +176,7 @@ if __name__ == "__main__":
     logging.getLogger('urllib3').setLevel(logging.ERROR)
     logging.getLogger('selenium.webdriver.remote.remote_connection').setLevel(logging.WARNING)
     logging.getLogger('undetected_chromedriver').setLevel(logging.WARNING)
+    redact.silence_libraries()
 
     logging.info(f'Solverr {utils.get_flaresolverr_version()}')
     logging.debug('Debug log enabled')

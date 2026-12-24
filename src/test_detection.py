@@ -80,6 +80,10 @@ class TestChallengeVerdict(unittest.TestCase):
         self.assertTrue(detection.looks_like_challenge_html(
             '<html><head><title>Just a moment...</title></head><body></body></html>'))
 
+    def test_a_title_that_only_quotes_a_challenge_is_not_one(self):
+        self.assertFalse(detection.looks_like_challenge_html(
+            '<html><head><title>Just a moment... receipt</title></head><body></body></html>'))
+
     def test_empty_html_is_not_a_challenge(self):
         self.assertFalse(detection.looks_like_challenge_html(''))
 

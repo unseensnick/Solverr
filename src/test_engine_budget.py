@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 
 import budget
 import flaresolverr_service
+import utils
+from detection import looks_like_challenge_html
 from dtos import V1RequestBase
 from engines import chrome_engine, stealth_engine
 from engines.base import SolveResult
@@ -42,27 +44,31 @@ class FakeEngine:
     exist to catch.
     """
 
-    def __init__(self, name, spends=0.0, response=SOLVED, raises=None):
+    def __init__(self, name, spends=0.0, response=SOLVED, raises=None, sends=False):
         self.name = name
         self.spends = spends
         self.response = response
         self.raises = raises
+        self.sends = sends
         self.granted = None
         self.clock = [0.0]
 
     def solve(self, req, method, timeout):
         self.granted = timeout
         self.clock[0] += self.spends
+        if self.sends:
+            req.post_sent = True
         if self.raises:
             raise Exception(self.raises)
         result = SolveResult()
         result.url = "https://example-site.tld/"
         result.response = self.response
+        result.is_challenged = looks_like_challenge_html(self.response)
         result.message = "Challenge solved!"
         return result
 
 
-def resolve(engines, max_timeout=60000):
+def resolve(engines, max_timeout=60000, **fields):
     """Run the controller over `engines`, on a clock only they move."""
     now = [0.0]
     for engine in engines:
@@ -72,7 +78,7 @@ def resolve(engines, max_timeout=60000):
         return now[0]
 
     req = V1RequestBase({"cmd": "request.get", "url": "https://example-site.tld/",
-                         "maxTimeout": max_timeout})
+                         "maxTimeout": max_timeout, **fields})
     with patch.object(flaresolverr_service, "_engine_plan", lambda r: engines), \
          patch.object(flaresolverr_service.time, "monotonic", monotonic):
         return flaresolverr_service._resolve_challenge(req, "GET")
@@ -101,6 +107,14 @@ class SharedBudget(unittest.TestCase):
         resolve([first, second])
 
         self.assertEqual(second.granted, 10.0)
+
+    def test_a_long_wait_fits_in_the_first_engine_s_share(self):
+        for fields, granted in (({"waitInSeconds": 40}, 50.0), ({"waitInSeconds": 90}, 60.0),
+                                ({"waitInSeconds": 40, "returnOnlyCookies": True}, 30.0)):
+            with self.subTest(**fields):
+                first = FakeEngine("chrome")
+                resolve([first, FakeEngine("stealth")], **fields)
+                self.assertEqual(first.granted, granted)
 
     def test_a_quick_first_engine_leaves_the_fallback_nearly_everything(self):
         first = FakeEngine("chrome", response=CHALLENGE, spends=2.0)
@@ -135,6 +149,24 @@ class SharedBudget(unittest.TestCase):
 
         self.assertEqual(res.result.response, CHALLENGE)
 
+    def test_a_form_the_site_may_have_accepted_is_not_sent_by_another_engine(self):
+        for outcome in ({"raises": "the browser went away"}, {"response": CHALLENGE}):
+            second = FakeEngine("stealth")
+            with self.subTest(**outcome):
+                try:
+                    resolve([FakeEngine("chrome", sends=True, **outcome), second])
+                except Exception:
+                    pass
+                self.assertIsNone(second.granted)
+
+    def test_an_unsent_form_never_hides_behind_an_earlier_challenge_page(self):
+        # Returning that page would read as "not sent, try again".
+        with self.assertRaises(Exception) as caught:
+            resolve([FakeEngine("chrome", response=CHALLENGE),
+                     FakeEngine("stealth", raises="the browser went away.", sends=True)])
+
+        self.assertIn("may have reached the site", str(caught.exception))
+
     def test_a_spent_budget_reports_the_first_engine_error_not_a_timeout(self):
         first = FakeEngine("chrome", raises="Cloudflare has blocked this request.", spends=58.0)
 
@@ -146,6 +178,20 @@ class SharedBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClosingAUsedBrowser(unittest.TestCase):
+
+    def test_a_browser_that_will_not_close_does_not_replace_the_answer(self):
+        # The controller would send the request again, form included.
+        driver = MagicMock()
+        driver.quit.side_effect = Exception("the browser is gone")
+        engine = chrome_engine.ChromeEngine(SessionStore(None, None))
+        with patch.object(utils, "get_webdriver", return_value=driver), \
+             patch.object(chrome_engine, "_apply_timezone", lambda *_a: None), \
+             patch.object(engine, "_evil_logic", lambda *_a: "answer"):
+            self.assertEqual("answer", engine.solve(
+                V1RequestBase({"url": "https://example-site.tld/"}), "GET", 30.0))
 
 
 class LaunchInsideTheShare(unittest.TestCase):
@@ -266,7 +312,7 @@ class PaidEscalationBudget(unittest.TestCase):
         from engines.stealth_engine import StealthEngine
         seen = []
 
-        def fake_deadline(_started, _timeout):
+        def fake_deadline(_started, _timeout, _wait=0):
             return asyncio.get_running_loop().time() + room
 
         async def fake_wait(_self, _page, deadline, _reload):

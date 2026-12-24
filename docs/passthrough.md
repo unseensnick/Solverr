@@ -2,7 +2,7 @@
 
 _Doc map: [README.md](README.md)._
 
-The passthrough is an optional second port that hands your app the solved page directly. Use it when an app still fails on a Cloudflare-protected site even though Solverr is set up as its FlareSolverr. Indexer managers such as Prowlarr and Jackett are the usual case.
+The passthrough is an optional second port that hands your app the solved page directly. Use it when an app still fails on a Cloudflare-protected site even though Solverr is set up as its FlareSolverr. Indexer managers such as Prowlarr and Jackett are the usual case. It is part of Solverr: you do not need a proxy server for it, and `PROXY_URL` can stay unset.
 
 ## Why an app can still fail
 

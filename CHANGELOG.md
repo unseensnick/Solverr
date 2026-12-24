@@ -4,11 +4,66 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.10.0]
+
+### Additions
+
+- **A cookie's expiry can now be sent as `expires` or `expiry` on both engines.**
+- **Proxy addresses can now be `socks5h://` or `socks4a://`, and on Chrome they can contain the login or leave out `http://`.**
+
 ### Changes
 
-- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
+- **`PROXY_URL` and `proxy` must now be one address like `http://host:port`; Solverr does not start with a `PROXY_URL` that is a list, `direct://` or `host:port:user:password`.**
+- **A `+` in `postData` now means a space, as in any submitted form; write a real plus sign as `%2B`.**
 - **The stealth engine now needs a proxy that accepts connections to an IP address; with one that does not, set `BROWSER_GEO` and use Chrome.**
+- **With a `socks4://` proxy, Chrome now has the proxy look website names up instead of doing it from the server's own address, so the proxy has to support SOCKS4a.**
+- **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
+- **After Solverr restarts, a request on a session that had its own proxy now fails instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.**
+- **A session with its own `proxy` is no longer started when Solverr cannot write to `/config`, because after a restart it would go out from the server's own address; add a volume for `/config` to your compose file to keep it.**
+- **`sessions.create` with a `proxy` now fails when the session is already open with another proxy or with none, instead of answering that all is well; call `sessions.destroy` first.** Without a `proxy` it keeps the session's own.
+- **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
 - **Updating Solverr no longer downloads the stealth browser again when it has not changed, which saves about 300 MB per update.** The first update to this version still downloads everything.
+
+### Fixes
+
+- **A `request.post` the site may already have received is no longer sent again by the other engine; the request fails and says so.** When the browser could not connect at all, the other engine is usually still tried.
+- **A `request.post` with `cookies` is sent once, with those cookies, instead of twice.**
+- **A `request.post` now carries the session's login cookies and the site's own `Origin`, so forms that need you logged in work.**
+- **Destroying a session while a request is using it now lets that request finish, instead of failing it or sending it out from the server's own address.**
+- **At startup Chrome now uses `PROXY_URL` too, instead of connecting from the server's own address.**
+- **The CAPTCHA API key, proxy passwords, API key headers, Turnstile tokens, JSON `postData` and unusually written cookies no longer reach the log; check older logs before you share them.**
+- **A `debug` log no longer contains screenshots, nor whole pages unless `LOG_HTML` is `true`.**
+- **Chrome no longer returns the previous page, or its own start page, as a success when a website answers with a download or with nothing.**
+- **The URL, headers, HTML and cookies in an answer now always describe the same page, also when the website redirects late.**
+- **With `waitInSeconds`, a page that turns into a block or error page during the wait is now reported as a failure.**
+- **With `waitInSeconds`, the stealth engine no longer returns half a page when the website moves on during the wait and the next page is slow to arrive.**
+- **Chrome no longer waits for every image on a page, so one slow advert cannot use up `maxTimeout`; for a screenshot of a page with slow images, set `waitInSeconds`.**
+- **A session whose browser crashed gets a new one on its next request, instead of failing every request until it is destroyed.** The cookies of the crashed browser are lost.
+- **A page with a common loading spinner, or a title that only starts like a challenge or "Access denied", is no longer mistaken for a challenge or an IP ban.**
+- **A `waitInSeconds` longer than half of `maxTimeout` no longer makes every request fail.**
+- **The stealth engine no longer holds an answer back for up to 30 seconds when its browser is slow to close.**
+- **With `returnOnlyCookies`, Solverr now tries the other engine when the first one is still on a challenge page.**
+- **A page with a Turnstile widget that stays unsolved is now returned, instead of failing the request when `maxTimeout` runs out.**
+- **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
+- **On the stealth engine, a page that starts a download by itself is returned as that page, not as the downloaded PDF or with the download's headers.**
+- **A form field named `submit` is now sent.**
+- **In a session, a URL with a `#` is loaded again instead of returning the page an earlier request left there, and `cookies` sent with it are used.**
+- **The stealth engine now sends a cookie that expires more than 400 days ahead, instead of leaving it out without saying so.**
+- **A request waiting for a busy session no longer fails when the request before it times out.**
+- **A request on a session that is destroyed and created again with another proxy now fails, instead of finishing through the new proxy.**
+- **`sessions.destroy` now also closes a session that is still starting, instead of answering that it does not exist.**
+- **Two `sessions.create` calls for the same id at the same moment, one per engine, no longer open two browsers.**
+- **Stopping the container no longer leaves browser profiles behind in `/tmp`, where they piled up with each restart.**
+- **The container no longer reports itself unhealthy when `HOST` is set to a single address.**
+- **Passthrough requests waiting for the same page no longer wait for the slowest client to receive it.**
+- **The passthrough no longer refuses an address with a slash in its query and no path, such as `/example-site.tld?next=/page`.**
+- **`PASSTHROUGH_PORT` in the compose file now publishes the port the passthrough listens on.**
+- **Chrome no longer reports an embedded frame's headers as the page's own when `RESPONSE_HEADERS` is on.**
+- **A `/v1` body that is not a JSON object, or is larger than 100 KB, now gets the usual error answer with `status` and a `message` that says so.**
+- **`userAgent`, `returnRawHtml` and `download`, which FlareSolverr removed, no longer fail a request whatever value they hold.**
+- **An empty `PROMETHEUS_PORT`, `PORT`, `HOST` or `LOG_LEVEL` now means the default instead of stopping Solverr from starting, and an empty `HEADLESS`, `STEALTH_ENGINE`, `STEALTH_HEADLESS` or `ENGINE_FALLBACK` means `true` instead of `false`.**
+- **`LOG_HTML`, `HEADLESS`, `DISABLE_MEDIA` and `PROMETHEUS_ENABLED` now accept `true` with spaces around it, and spaces around `HOST`, `PROXY_URL` and `LOG_FILE` are ignored.**
+- **Prometheus metrics no longer count session commands as website requests, and a taken `PROMETHEUS_PORT` is logged as an error.**
 
 ### Other
 
