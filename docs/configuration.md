@@ -41,11 +41,13 @@ What sessions are: [How it works](how-it-works.md#sessions).
 
 ## Proxy
 
-Why a proxy helps: [Why your IP address matters most](how-it-works.md#why-your-ip-address-matters-most).
+You do not need any of these unless you have a proxy server to send Solverr's traffic through. Leave them out and Solverr connects from your own internet connection. This is not the [passthrough proxy](#passthrough-proxy), which is part of Solverr and needs none of them.
+
+Why a proxy can help: [Why your IP address matters most](how-it-works.md#why-your-ip-address-matters-most).
 
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |
-| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. It is one address: `http`, `https`, `socks4` or `socks5` (`socks4a` and `socks5h` work too), a host and a port. Solverr does not start with anything else, such as a list, `direct://` or `host:port:user:password`. A `proxy` sent with a request or a session takes its place. |
+| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. It is one address: `http`, `https`, `socks4` or `socks5` (`socks4a` and `socks5h` work too), a host and a port. If it is set to anything else, Solverr does not start: for example a list, `direct://` or `host:port:user:password`. A `proxy` sent with a request or a session takes its place. |
 | `PROXY_USERNAME` | none | The proxy's username. |
 | `PROXY_PASSWORD` | none | The proxy's password. |
 
@@ -62,7 +64,7 @@ Free clicking clears almost every challenge, Turnstile and managed ones included
 
 ## Passthrough proxy
 
-A second port that hands solved pages straight to apps that would otherwise fetch the URL again themselves. Off by default. The full guide: [Passthrough proxy](passthrough.md).
+Solverr's own second port, not a proxy server you need to have. It hands solved pages straight to apps that would otherwise fetch the URL again themselves. Off by default, and it works without `PROXY_URL`. The full guide: [Passthrough proxy](passthrough.md).
 
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |

@@ -21,6 +21,7 @@ services:
       - SESSION_MAX=${SESSION_MAX:-20}
       - REAPER_INTERVAL_SECONDS=${REAPER_INTERVAL_SECONDS:-60}
       # --- Optional proxy (applies to both engines) ------------------------
+      # Only if you have a proxy server; the passthrough below does not need one.
       # - PROXY_URL=${PROXY_URL:-}
       # - PROXY_USERNAME=${PROXY_USERNAME:-}
       # - PROXY_PASSWORD=${PROXY_PASSWORD:-}
