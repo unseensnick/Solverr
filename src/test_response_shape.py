@@ -234,6 +234,7 @@ class _FakeTurnstileDriver:
 
     def __init__(self, clock, missing_lookups=0, solves_after=1, stale_on=()):
         self.title = "Example"
+        self.current_window_handle = "page"
         self.current_url = "https://example.tld/"
         self.page_source = "<html/>"
         self.clock = clock
