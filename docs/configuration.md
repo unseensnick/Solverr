@@ -45,7 +45,7 @@ Why a proxy helps: [Why your IP address matters most](how-it-works.md#why-your-i
 
 | Variable | Default | What it does |
 | -------- | ------- | ------------ |
-| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. A `proxy` sent with a request or a session takes its place. |
+| `PROXY_URL` | none | A proxy both engines connect through, for example `http://127.0.0.1:8080`. It is one address: `http`, `https`, `socks4` or `socks5` (`socks4a` and `socks5h` work too), a host and a port. Solverr does not start with anything else, such as a list, `direct://` or `host:port:user:password`. A `proxy` sent with a request or a session takes its place. |
 | `PROXY_USERNAME` | none | The proxy's username. |
 | `PROXY_PASSWORD` | none | The proxy's password. |
 

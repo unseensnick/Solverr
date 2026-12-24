@@ -4,7 +4,7 @@ _Doc map: [README.md](README.md)._
 
 Solverr answers the FlareSolverr `/v1` API. If your app already supports FlareSolverr, you only need to give it Solverr's address and can skip this page. It is for people writing their own client, or checking what a request can ask for.
 
-Every command is a `POST` to `http://localhost:8191/v1` with a JSON body and the header `Content-Type: application/json`. The `cmd` field says which command it is.
+Every command is a `POST` to `http://localhost:8191/v1` with a JSON body and the header `Content-Type: application/json`. The `cmd` field says which command it is. The body can be at most 100 KB.
 
 ## A first request
 
@@ -44,11 +44,11 @@ Opens a URL, clears any challenge, and returns the page.
 | `maxTimeout` | Optional, default 60000. The most time the whole request may take, in milliseconds, starting a browser included. Closing the browser afterwards can add a few seconds. A fallback to the other engine shares it instead of getting a fresh one. Capped at `MAX_TIMEOUT_MS` (180000 by default), and so is the default when this field is not sent. |
 | `cookies` | Optional. Cookies to set before the page loads, for example `"cookies": [{"name": "a", "value": "1"}]`. Both must be strings, an optional `sameSite` is `Strict`, `Lax` or `None`, and an optional `expiry` (or `expires`) is a time in seconds since 1970. |
 | `returnOnlyCookies` | Optional, default false. Return only the cookies, without the page body or headers. |
-| `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. |
-| `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL is a scheme (`http://`, `https://`, `socks4://` or `socks5://`; `socks4a://` and `socks5h://` mean the same as the last two), a host and a port. On Chrome a `socks4://` proxy has to support SOCKS4a. With a password: `{"url": "...", "username": "user", "password": "pass"}`. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with; `sessions.create` with another proxy for an open session fails. A request that creates the session gives it this proxy. |
-| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. The response describes the page as it is after the wait. Not used with `returnOnlyCookies`. |
+| `returnScreenshot` | Optional, default false. Return a Base64 PNG of the final page in the `screenshot` field. Chrome does not wait for every image, so set `waitInSeconds` when the page's images are slow. |
+| `proxy` | Optional. A proxy for this request, for example `"proxy": {"url": "http://127.0.0.1:8888"}`. The URL is a scheme (`http://`, `https://`, `socks4://` or `socks5://`; `socks4a://` and `socks5h://` mean the same as the last two), a host and a port. On Chrome a `socks4://` proxy has to support SOCKS4a. With a password: `{"url": "...", "username": "user", "password": "pass"}`. Chrome cannot log in to a SOCKS5 proxy, so send `"engine": "stealth"` for one that needs a password. Ignored when `session` names a session that already exists, because a session keeps the proxy it was created with; `sessions.create` with another proxy for an open session fails. A request that creates the session gives it this proxy. |
+| `waitInSeconds` | Optional. Extra seconds to wait after the challenge clears, before returning, so content that loads late has time to appear. The response describes the page as it is after the wait. The wait counts against `maxTimeout`, so leave room for the solve. Not used with `returnOnlyCookies`. |
 | `disableMedia` | Optional, defaults to the `DISABLE_MEDIA` setting (false unless you set it). Block images, CSS and fonts, which makes loading faster. Both engines block the same three, and only for this request. Chrome goes by the file extension in the address, so it still loads an image or font whose address has none. A session does not keep blocking them afterwards. |
-| `tabs_till_verify` | Optional, Chrome engine only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
+| `tabs_till_verify` | Optional, Chrome engine and `request.get` only. How many `Tab` presses reach a Turnstile checkbox on the page. See [Turnstile checkboxes](#turnstile-checkboxes). |
 
 ### What comes back
 
@@ -116,7 +116,7 @@ Starts a browser that keeps its cookies until you remove it with `sessions.destr
 | --------- | ----- |
 | `session` | Optional. The id to give the session. A random UUID is used if you leave it out. |
 | `engine` | Optional. `chrome` or `stealth` ties the session to that engine. Left out, or `auto`, it uses `DEFAULT_ENGINE`, which means Chrome unless you changed it. An id that is already open on either engine is reported back instead of being opened twice. |
-| `proxy` | Optional. Same shape as in `request.get`. Every request on this session goes out through it. |
+| `proxy` | Optional. Same shape as in `request.get`. Every request on this session goes out through it. If the session is already open with another proxy, or with none, the command fails: call `sessions.destroy` first. Without a `proxy`, an open session keeps its own. |
 
 ## `sessions.list`
 

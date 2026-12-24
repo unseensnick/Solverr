@@ -28,7 +28,12 @@ services:
     ports:
       - "8191:8191"
     shm_size: 512mb
+    volumes:
+      - config:/config
     restart: unless-stopped
+
+volumes:
+  config:
 ```
 
 Solverr has no password, so keep port 8191 on your own network and never forward it from your router. See [Keep it private](docs/installation.md#keep-it-private).

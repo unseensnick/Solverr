@@ -82,11 +82,13 @@ Solverr has no password. Anyone who can reach port 8191 can make it open any web
 
 Solverr notes in `/config` which sessions had a proxy of their own, so that after a restart it refuses their requests instead of sending them out from the server's own address. It has to be able to write there: if it cannot, a session with a `proxy` of its own is not started, and the error names the folder. The compose files here keep the folder in a named volume. So does the `docker run` command. If you set Solverr up earlier, add the `volumes:` lines or the `-v` option from above. Without them the folder is lost when you remove the container. You only need this if you create sessions with their own `proxy`.
 
+To use a folder on the host instead (`./config:/config`), create it first and give it to user 1000, which Solverr runs as: `mkdir config && sudo chown 1000:1000 config`. Docker creates a missing folder as root, and Solverr cannot write to that.
+
 The notes are empty files in `proxied-sessions` in that folder, one for each session. If Solverr cannot read that folder, it refuses requests on sessions it does not know, and the error says so.
 
 ## Is it healthy?
 
-The image reports its own health. `docker ps` shows `starting` until the first check, up to five minutes after the start, then `healthy` once the API answers. Failures in the first 90 seconds do not count. The check calls `/health` on the port and address Solverr listens on, which answers `{"status": "ok"}`.
+The image reports its own health. `docker ps` shows `starting` until the first check that gets an answer, then `healthy`. On Docker Engine 25 or newer that takes seconds; older versions make the first check five minutes after the start. Failures in the first 90 seconds do not count. The check calls `/health` on the port and address Solverr listens on, which answers `{"status": "ok"}`.
 
 Healthy means the API is up. It does not prove that a solve would succeed, and Docker only reports health without acting on it: `restart: unless-stopped` does not restart a container that is stuck but still running.
 
@@ -112,6 +114,8 @@ uv run --no-project python src/flaresolverr.py
 ```
 
 Set `STEALTH_ENGINE=false` to run with Chrome only and skip the Camoufox and Firefox setup.
+
+Without a `/config` folder, Solverr does not remember across a restart which sessions had a proxy of their own, so their requests then go out from your own address. If you use such sessions, create `/config` and make it writable for your user.
 
 ## Next
 
