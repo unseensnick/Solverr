@@ -4,9 +4,13 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.10.0]
+
 ### Changes
 
+- **A proxy URL must now be one address like `http://host:port`: a list, `direct://` or `host:port:user:password` is refused with a clear error, and Solverr does not start with such a `PROXY_URL`.**
 - **The stealth engine now needs a proxy that accepts connections to an IP address; with one that does not, set `BROWSER_GEO` and use Chrome.**
+- **A session with its own `proxy` is no longer started when Solverr cannot write to `/config`, because after a restart it would go out from the server's own address; add a volume for `/config` to your compose file to keep it.**
 - **`GEO_IP_LOOKUP_URLS` now applies only without a proxy; through a proxy, Solverr looks up the IP address at Cloudflare's `1.1.1.1`.**
 - **Updating Solverr no longer downloads the stealth browser again when it has not changed, which saves about 300 MB per update.** The first update to this version still downloads everything.
 - **A `+` in `postData` now means a space, as in any submitted form; write a real plus sign as `%2B`.**
@@ -51,13 +55,11 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **On the stealth engine, a page that starts a download by itself is returned as that page, not as the downloaded PDF or with the download's headers.**
 - **A PDF the site sends in answer to a `request.post` is never replaced by whatever a second request to that address returns.**
 - **After Solverr restarts, a request on a session that had its own proxy now fails with an error instead of going out from the server's own address; call `sessions.create` with the proxy again, or send the proxy with the request.** Solverr notes which sessions these are in `/config`, without the proxy or its password. If it cannot read them, a request on an unknown session fails too.
-- **A session with its own `proxy` is no longer started when Solverr cannot write to `/config`, because after a restart it would go out from the server's own address; add a volume for `/config` to your compose file to keep it.**
 - **With a `socks4://` proxy Chrome now has the proxy look website names up, instead of doing it from the server's own address.** The proxy has to support SOCKS4a.
 - **Calls to a paid CAPTCHA service now go through the request's proxy, so that proxy has to be able to reach `CAPTCHA_API_URL`.**
 - **A `debug` log no longer contains screenshots, nor whole pages unless `LOG_HTML` is `true`.**
 - **At startup Chrome now uses `PROXY_URL` too, instead of connecting from the server's own address.**
 - **The CAPTCHA service's API key, a proxy password written as `host:port:user:password`, cookies sent in an unusual shape, JSON `postData`, misspelled parameters, Turnstile tokens Chrome solves and API key headers no longer reach the log.** If you share old logs, check them first.
-- **A proxy URL must now be one address like `http://host:port`: a list, `direct://` or `host:port:user:password` is refused with a clear error, and Solverr does not start with such a `PROXY_URL`.**
 - **On Chrome a proxy with a login may now have that login in its URL, or leave out `http://`, as it already could on the stealth engine.**
 - **The stealth engine's browser no longer crashes when several requests start at once right after the container starts.**
 - **A cookie that expires more than 400 days ahead no longer fails the request on the stealth engine.**
