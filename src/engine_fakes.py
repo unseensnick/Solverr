@@ -108,7 +108,9 @@ class World:
     # (url, html) a site's own script guard moves to once the page has had time
     # to run its scripts, which is what an engine's settle gives it.
     moves_to: tuple = None
-    # What the page is once `waitInSeconds` is over: "blocked" or "error".
+    # What the page is once `waitInSeconds` is over: "blocked", "error", or
+    # "half" of the next page, until it is waited for (stealth only:
+    # chromedriver does that waiting itself).
     turns_into: str = ""
     # The site answers with no page: a 204 or a download.
     no_page: bool = False
@@ -174,6 +176,8 @@ class World:
         return html
 
     def wait_over(self):
+        if self.turns_into == "half":
+            self.turns_into = "parsing"
         if self.turns_into == "blocked":
             self.title, self.looks, self.challenged_for = "Access denied", [], 10 ** 6
         elif self.turns_into == "error":
@@ -549,6 +553,8 @@ class _PlaywrightPage:
         return self.world.read_title()
 
     async def content(self):
+        if self.world.turns_into == "parsing":
+            return "<html><body>o"
         return self.world.read_html(self._show_another_document)
 
     def _show_another_document(self):
@@ -647,6 +653,8 @@ class _PlaywrightPage:
 
     async def wait_for_load_state(self, state=None, timeout=None):
         self.world.settle_waits.append((state, timeout))
+        if self.world.turns_into == "parsing":
+            self.world.turns_into = ""
         if state == "networkidle":
             self.world.settle()
 

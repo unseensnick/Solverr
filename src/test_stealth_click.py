@@ -623,7 +623,7 @@ class ReloadingThePage(unittest.TestCase):
 
         with patch.object(engine_fakes._PlaywrightPage, "wait_for_load_state", wait_for_load_state):
             StealthHarness().solve(World(), method="POST", postData="a=b")
-        self.assertEqual(waits[-1], ("domcontentloaded", 0))
+        self.assertIn(("domcontentloaded", 0), waits)
 
     def test_a_reload_that_fails_is_reported(self):
         # Waiting on would read the browser's own error page as a cleared challenge.

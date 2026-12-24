@@ -40,6 +40,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 - **A page with a Turnstile widget that stays unsolved is now returned, instead of failing the request when `maxTimeout` runs out.**
 - **`sessions.create` with a `proxy` now fails when the session is already open with another proxy or with none, instead of answering that all is well; call `sessions.destroy` first.** Without a `proxy` it keeps the session's own.
 - **A cookie's expiry can be sent as `expires` or `expiry` on both engines.**
+- **With `waitInSeconds`, the stealth engine no longer returns half a page when the website moves on during the wait and the next page is slow to arrive.**
 - **Chrome no longer waits for every image on a page, so one slow advert cannot use up `maxTimeout`; for a screenshot of a page with slow images, set `waitInSeconds`.**
 - **The stealth engine no longer holds an answer back for up to 30 seconds when its browser is slow to close.**
 - **`socks5h://` and `socks4a://` proxy addresses are accepted.**

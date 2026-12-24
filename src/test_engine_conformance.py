@@ -340,6 +340,12 @@ class EngineConformanceTest(unittest.TestCase):
                                   timeout=9.0, waitInSeconds=6)
                 self.assertLess(time.monotonic() - started, 6)
 
+    def test_a_page_that_is_still_arriving_after_the_wait_is_read_whole(self):
+        for harness in HARNESSES:
+            with self.subTest(engine=harness.name):
+                world = World(turns_into="half")
+                self.assertEqual(harness.solve(world, waitInSeconds=1).response, world.html)
+
     def test_a_challenge_that_comes_back_is_not_taken_for_solved(self):
         for harness in HARNESSES:
             with self.subTest(engine=harness.name):

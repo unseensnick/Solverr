@@ -984,6 +984,18 @@ class StealthEngine(Engine):
                 await self._past_navigation(
                     lambda: pipeline.run_async(_looks(page), kernel=pipeline.still_allowed))
 
+            async def document():
+                # A page that moved on during `waitInSeconds` may be half here.
+                # chromedriver holds its reads back until a page is parsed.
+                left = budget.solve_deadline(started, timeout) - asyncio.get_running_loop().time()
+                try:
+                    # Never 0, which would mean no limit.
+                    await page.wait_for_load_state(
+                        "domcontentloaded", timeout=max(1, min(_NETWORKIDLE_MS, int(left * 1000))))
+                except Exception:
+                    logging.debug("the page was read before it was parsed", exc_info=True)
+                return shown
+
             async def user_agent():
                 if not ctx.user_agent:
                     # Backfill the context so a session that started without one
@@ -1036,7 +1048,7 @@ class StealthEngine(Engine):
                 assembly.Read.USER_AGENT: user_agent,
                 assembly.Read.TOKEN: token,
                 assembly.Read.HEADERS: headers,
-                assembly.Read.DOCUMENT: lambda: _value(shown),
+                assembly.Read.DOCUMENT: document,
                 assembly.Read.WAIT: lambda: asyncio.sleep(req.waitInSeconds),
                 assembly.Read.CHECK: check,
                 assembly.Read.BODY: body,

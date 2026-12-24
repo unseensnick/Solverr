@@ -312,7 +312,7 @@ class PaidEscalationBudget(unittest.TestCase):
         from engines.stealth_engine import StealthEngine
         seen = []
 
-        def fake_deadline(_started, _timeout, _wait):
+        def fake_deadline(_started, _timeout, _wait=0):
             return asyncio.get_running_loop().time() + room
 
         async def fake_wait(_self, _page, deadline, _reload):
