@@ -94,16 +94,16 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
         # container has no GPU, so without Mesa's Vulkan (lavapipe) Chromium
         # falls back to SwiftShader, which loses it; the libgl1-mesa-dri dummy
         # above stays, because the Vulkan ICD does not need the DRI drivers.
-        # libEGL and libGLES carry Chromium's GL init, which a --no-install-
-        # recommends chromium does not pull in and which the binary links.
+        # libegl1 and libgles2 were in the image that measurement used. Chromium
+        # starts and picks lavapipe without them, so they are not what enables it.
         mesa-vulkan-drivers libvulkan1 libegl1 libgles2 libxext6 libx11-xcb1 \
         # The fonts stay DejaVu-only on purpose: chromium's recommends pull in
         # Liberation and the rest, and the verdict loses with an Arial-metric
         # family present, so the chromium line above keeps its recommends off.
     && /opt/stealth/bin/playwright install-deps firefox \
-    # playwright install-deps pulls the font recommends back in, and the
-    # verdict loses with an Arial-metric family present, so the image keeps
-    # the DejaVu-only set a no-recommends chromium leaves behind.
+    # playwright install-deps pulls the font recommends back in, so they go
+    # again. The cost: Chrome draws Chinese, Japanese, Korean, Thai, Hindi and
+    # most emoji as empty boxes. The stealth browser brings fonts of its own.
     && apt-get purge -y fonts-liberation fonts-freefont-ttf fonts-ipafont-gothic \
         fonts-noto-color-emoji fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei \
     # Remove hardware decoding libraries. After the last install, which would

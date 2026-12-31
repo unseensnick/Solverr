@@ -11,11 +11,13 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Changes
 
 - **RSS and Atom feeds and other XML documents now come back as their own XML text on both engines, instead of an HTML page with the XML inside it; a client that unwrapped that page should read `solution.response` directly.**
+- **Chrome screenshots now show Chinese, Japanese, Korean, Thai, Hindi and most emoji as empty boxes, because the image no longer includes those fonts; use `engine: "stealth"` for screenshots of such pages.**
+- **Chrome uses more CPU on animated pages than before, about five times as much in one test.**
 
 ### Fixes
 
 - **A feed or file behind a Cloudflare challenge is now returned as soon as the challenge clears, instead of failing with HTTP 500 on the stealth engine.**
-- **Gated sites clear on the Chrome engine again in a container with no GPU.** The image ships Mesa's software Vulkan driver, the EGL libraries the browser links and the DejaVu-only font set the verdict accepts; SwiftShader, a missing context or an Arial-metric family each lost it.
+- **The Chrome engine now uses Mesa's software graphics driver in the Docker image, which can let it clear challenges it had started to fail.**
 - **Ordinary pages that load a Cloudflare script are no longer mistaken for a challenge, which made both engines time out on them.**
 - **The passthrough now serves feeds as XML and other files under their own type.**
 

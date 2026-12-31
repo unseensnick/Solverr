@@ -105,7 +105,8 @@ For development, or for an architecture the image does not cover. You need [uv](
 uv venv --python 3.15
 uv pip install -r requirements.txt
 
-# Chrome engine: install Chrome or Chromium yourself (and Xvfb on Linux)
+# Chrome engine: install Chrome or Chromium yourself (and Xvfb on Linux). On a Linux
+# machine without a GPU, also install Mesa's Vulkan driver (Debian: mesa-vulkan-drivers)
 # Stealth engine: install the Firefox libraries and fetch Camoufox
 uv run --no-project playwright install-deps firefox
 uv run --no-project python -m invisible_playwright fetch

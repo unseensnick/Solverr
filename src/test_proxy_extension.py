@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -174,20 +175,34 @@ class NoProxyTest(unittest.TestCase):
 
 
 class SoftwareRendererTest(unittest.TestCase):
-    """The launch names the software renderer the challenge's verdict accepts.
+    """The launch names Mesa's software renderer only where it is installed.
 
-    A container has no GPU: left to itself Chromium falls back to SwiftShader,
-    which lost the verdict on every gate measured on 2026-12-31, while Mesa's
-    lavapipe through ANGLE-Vulkan cleared them. The image ships the Mesa Vulkan
-    ICD the flags name.
+    With the driver missing, as on a source install, the same switches left
+    Chromium 156 with no WebGL at all instead of its SwiftShader fallback.
     """
 
-    def test_the_launch_names_the_software_renderer_path(self):
-        seen = _launch_flags()
-        for flag in ("--use-gl=angle", "--use-angle=vulkan",
-                     "--enable-features=Vulkan", "--ignore-gpu-blocklist"):
-            with self.subTest(flag=flag):
-                self.assertIn(flag, seen)
+    FLAGS = {"--use-gl=angle", "--use-angle=vulkan",
+             "--enable-features=Vulkan", "--ignore-gpu-blocklist"}
+
+    def _flags_with(self, *driver_files):
+        with tempfile.TemporaryDirectory() as drivers:
+            for name in driver_files:
+                open(os.path.join(drivers, name), "w").close()
+            patterns = tuple(os.path.join(drivers, os.path.basename(p))
+                             for p in utils._SOFTWARE_VULKAN_DRIVERS)
+            with patch.object(utils, '_SOFTWARE_VULKAN_DRIVERS', patterns):
+                return self.FLAGS & set(_launch_flags())
+
+    def test_the_installed_driver_is_named(self):
+        for name in ("lvp_icd.x86_64.json", "lvp_icd.aarch64.json", "lvp_icd.json"):
+            with self.subTest(driver=name):
+                self.assertEqual(self._flags_with(name), self.FLAGS)
+
+    def test_without_the_driver_chrome_picks_its_own_renderer(self):
+        self.assertEqual(self._flags_with(), set())
+
+    def test_a_driver_for_real_hardware_does_not_count(self):
+        self.assertEqual(self._flags_with("intel_icd.x86_64.json"), set())
 
 
 class ProxyNameTest(unittest.TestCase):

@@ -14,7 +14,15 @@ The same applies to "Cloudflare has blocked this request" or "IP banned" message
 
 ## Chrome alone times out on gated sites while stealth clears them
 
-The log loops `Try to find the Cloudflare verify checkbox...` with no clear, and the same request solves on stealth. A container has no GPU, so Chromium's WebGL renderer is a software one, and the interstitial's verdict scores it: SwiftShader, and a missing context at all, lose the verdict. The image ships Mesa's software Vulkan driver and names it at launch; a build without those packages, or a Chromium swapped in by hand, falls back to SwiftShader and times out here while stealth still clears. Two package choices lose the verdict the same way: an Arial-metric font family (Liberation and the rest, which Chromium's recommends and the Playwright dependency step pull in) in place of the DejaVu-only set, and the missing `libegl1` and `libgles2` a no-recommends Chromium leaves out. Send `engine: "chrome"` with no fallback to confirm, and check the log's launch line.
+The log repeats `Try to find the Cloudflare verify checkbox...` until the request times out, and the same request works with `engine: "stealth"`.
+
+Cloudflare appears to judge the browser's graphics and fonts, and a container has no GPU. The Docker image therefore includes Mesa's software graphics driver and only a small set of fonts. If you run from source, install the driver too (`mesa-vulkan-drivers` on Debian); Solverr uses it when it is there, and Chrome picks its own renderer when it is not. Extra fonts, such as Liberation, may also make Chrome fail.
+
+If Chrome still times out, set `DEFAULT_ENGINE=stealth` so requests start with the engine that works.
+
+## Chrome screenshots show empty boxes instead of text
+
+The Docker image has no fonts for Chinese, Japanese, Korean, Thai, Hindi or most emoji on the Chrome engine. Only the picture is affected: `solution.response` still holds the text. Send `engine: "stealth"` for that request, because that browser brings its own fonts.
 
 ## A protected site returns no results, and the log says `Challenge not detected!`
 
