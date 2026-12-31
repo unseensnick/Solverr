@@ -72,6 +72,17 @@ class TestChallengeVerdict(unittest.TestCase):
         )
         self.assertFalse(detection.looks_like_challenge_html(solved_page))
 
+    def test_only_the_scripts_that_run_a_challenge_are_looked_for(self):
+        # Both the ordinary pages' script and the saved challenges', read by the
+        # substrings each script selector asks for.
+        rules = [re.findall(r'src\*="([^"]+)"', s) for s in detection.CHALLENGE_SELECTORS
+                 if s.startswith("script")]
+        for src, expected in (("/cdn-cgi/challenge-platform/scripts/precursor/main.js", False),
+                              ("/cdn-cgi/challenge-platform/h/g/orchestrate/managed/v1?ray=1", True),
+                              ("/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=1", True)):
+            with self.subTest(src=src):
+                self.assertEqual(any(all(part in src for part in rule) for rule in rules), expected)
+
     def test_plain_page_is_not_a_challenge(self):
         self.assertFalse(detection.looks_like_challenge_html(
             '<html><head><title>Home</title></head><body>hello</body></html>'))

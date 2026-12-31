@@ -4,6 +4,28 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.11.0]
+
+### Additions
+
+- **The stealth engine now returns files such as `.zip` and `.gz` instead of failing with `Download is starting`, Base64-encoded in `solution.response` with their type in `solution.contentType`, up to 32 MiB.**
+
+### Changes
+
+- **RSS and Atom feeds and other XML documents now come back as their own XML text on both engines, instead of an HTML page with the XML inside it; a client that unwrapped that page should read `solution.response` directly.**
+- **Chrome screenshots now use DejaVu fonts instead of Arial-like ones, so text is a little wider, and Hindi looks rougher; `engine: "stealth"` is not affected.**
+
+### Fixes
+
+- **RSS feeds and other XML documents no longer fail with HTTP 500 and `Download is starting` on the stealth engine, with or without a Cloudflare challenge in front of them.**
+- **Chrome can again clear Cloudflare challenges it had recently started to fail; the Docker image has all it needs, and an install from source on a machine without a GPU needs the `mesa-vulkan-drivers` package.**
+- **Ordinary pages that load a Cloudflare script are no longer mistaken for a challenge, which made both engines time out on them.**
+- **The passthrough now serves feeds as XML and other files under their own type.**
+
+### Other
+
+- The image is about 200 MB larger on disk, because it now includes a software graphics driver for Chrome.
+
 ## [1.10.0]
 
 ### Additions

@@ -29,6 +29,7 @@ from typing import Optional
 
 import config
 import detection
+import documents
 import flaresolverr_service
 from dtos import STATUS_OK, V1RequestBase
 
@@ -76,6 +77,7 @@ _TIMEOUT_MS = 120000
 _MAX_BODY_SHARE = 0.25
 
 _HTML_CONTENT_TYPE = "text/html; charset=utf-8"
+_XML_CONTENT_TYPE = "application/xml; charset=utf-8"
 
 _cache = {}       # request path -> (expires_monotonic, status, body_bytes, content_type)
 _cache_bytes = 0  # running total of the body bytes in _cache, guarded by _lock
@@ -145,10 +147,13 @@ def _solve(target: str, host: str):
         raise RuntimeError(res.message or "solver returned an error")
     status = res.solution.status or 200
     raw = res.solution.response or ""
-    # A non-HTML document (currently only PDF) comes back base64-encoded, so
-    # decode it and serve the real bytes under their own content type.
-    if getattr(res.solution, 'contentType', None) == "application/pdf":
-        return status, base64.b64decode(raw), "application/pdf", res.solution
+    # A file comes back base64-encoded with its type, so decode it and serve the
+    # real bytes under that type.
+    file_type = getattr(res.solution, 'contentType', None)
+    if file_type is not None:
+        return status, base64.b64decode(raw), file_type, res.solution
+    if documents.is_xml("text/plain", raw):
+        return status, documents.encode_xml(raw), _XML_CONTENT_TYPE, res.solution
     return status, raw.encode("utf-8", errors="replace"), _HTML_CONTENT_TYPE, res.solution
 
 

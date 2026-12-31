@@ -1,3 +1,4 @@
+import glob
 import json
 import logging
 import os
@@ -29,6 +30,10 @@ PATCHED_DRIVER_PATH = None
 # How long a session's browser gets to say it is still there. One that takes
 # longer has a command stuck in its driver, so it could not be used either.
 _ALIVE_SECONDS = 5
+
+# Where the Vulkan loader looks for drivers. lvp is Mesa's software renderer.
+_SOFTWARE_VULKAN_DRIVERS = ("/usr/share/vulkan/icd.d/lvp_icd*.json",
+                            "/etc/vulkan/icd.d/lvp_icd*.json")
 
 # Ten seconds for the proxy extension's service worker to start after launch.
 _EXTENSION_POLL_SECONDS = 0.1
@@ -167,6 +172,10 @@ def create_proxy_extension(proxy: dict) -> str:
     return proxy_extension_dir
 
 
+def _has_software_vulkan() -> bool:
+    return any(glob.glob(pattern) for pattern in _SOFTWARE_VULKAN_DRIVERS)
+
+
 def get_webdriver(proxy: dict = None) -> WebDriver:
     global PATCHED_DRIVER_PATH, USER_AGENT
     logging.debug('Launching web browser...')
@@ -217,6 +226,20 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # has none installed for that first minute, so a request solved inside it
     # already runs without them; this keeps a long-lived session the same.
     options.add_argument('--disable-component-update')
+    # Cloudflare's interstitial scores the WebGL renderer, and a container has no
+    # GPU: left to itself Chromium falls back to SwiftShader, which lost the
+    # verdict on 2026-12-31 where Mesa's lavapipe cleared it. Only with the
+    # driver installed, as the image has it: without one these switches leave the
+    # page no WebGL at all, where Chromium's own choice still gives it some.
+    if _has_software_vulkan():
+        options.add_argument('--use-gl=angle')
+        options.add_argument('--use-angle=vulkan')
+        options.add_argument('--enable-features=Vulkan')
+        options.add_argument('--ignore-gpu-blocklist')
+        # WebGL alone needs the driver. Without this the CPU also draws every
+        # page animation through it: 0.58 of a core for one spinner against 0.06,
+        # for as long as a session keeps the page open.
+        options.add_argument('--disable-gpu-compositing')
 
     # Always set, and shared with the stealth engine, so one request does not
     # change language depending on which engine answered it. Sent as the

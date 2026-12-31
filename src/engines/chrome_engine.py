@@ -40,6 +40,7 @@ from websockets.sync.client import connect
 import assembly
 import budget
 import config
+import documents
 import geo
 import pipeline
 import redact
@@ -417,7 +418,7 @@ class ChromeEngine(Engine):
             assembly.Read.DOCUMENT: lambda: _document_id(driver),
             assembly.Read.WAIT: lambda: time.sleep(req.waitInSeconds),
             assembly.Read.CHECK: check,
-            assembly.Read.BODY: lambda: (driver.page_source, None),
+            assembly.Read.BODY: lambda: (_xml_source(driver) or driver.page_source, None),
             assembly.Read.SCREENSHOT: lambda: driver.get_screenshot_as_png(),
             assembly.Read.COOKIES: lambda: driver.get_cookies(),
         })
@@ -453,6 +454,27 @@ def _document_id(driver: WebDriver) -> str:
     earlier request cannot be told from the site's answer.
     """
     return driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]["loaderId"]
+
+
+def _xml_source(driver: WebDriver) -> Optional[str]:
+    """The XML document being shown, as the site sent it, or None for any other.
+
+    Chrome shows one inside a page of its own, so page_source is that page: the
+    XML escaped in a <pre>, or a viewer with the document somewhere in it.
+    """
+    try:
+        frame = driver.execute_cdp_cmd("Page.getFrameTree", {})["frameTree"]["frame"]
+        kind = frame.get("mimeType")
+        if not documents.may_be_xml(kind):
+            return None
+        source = driver.execute_cdp_cmd("Page.getResourceContent",
+                                        {"frameId": frame["id"], "url": frame["url"]})
+        if source["base64Encoded"] or not documents.is_xml(kind, source["content"]):
+            return None
+        return source["content"]
+    except Exception:
+        logging.debug("could not read the document's source", exc_info=True)
+        return None
 
 
 def _raise_on_error_page(driver: WebDriver) -> None:

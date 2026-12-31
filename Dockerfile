@@ -88,7 +88,22 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     && apt-get update \
     && apt-get install -y --no-install-recommends chromium chromium-common chromium-driver xvfb dumb-init \
         procps curl xauth libatomic1 \
+        # The interstitial's verdict scores what the page can see about the GL
+        # stack and the fonts, and two package choices lose it (measured
+        # 2026-12-31: same browser, same flags, one variable at a time). A
+        # container has no GPU, so without Mesa's Vulkan (lavapipe) Chromium
+        # falls back to SwiftShader, which loses it; the libgl1-mesa-dri dummy
+        # above stays, because the Vulkan ICD does not need the DRI drivers.
+        # libegl1 and libgles2 were in the image that measurement used. Chromium
+        # starts and picks lavapipe without them, so they are not what enables it.
+        mesa-vulkan-drivers libvulkan1 libegl1 libgles2 libxext6 libx11-xcb1 \
+        # Its recommends stay off for the fonts too: they include Liberation.
     && /opt/stealth/bin/playwright install-deps firefox \
+    # playwright install-deps brings Liberation and FreeFont, which draw Arial and
+    # Helvetica in Chrome, and with them the verdict was lost 8 of 8 where it was
+    # won 8 of 8 without (2026-12-31). Its other fonts stay: they made no
+    # difference, and Chrome needs them for Asian scripts and emoji.
+    && apt-get purge -y fonts-liberation fonts-freefont-ttf \
     # Remove hardware decoding libraries. After the last install, which would
     # otherwise bring them back.
     && rm -f /usr/lib/x86_64-linux-gnu/libmfxhw* \

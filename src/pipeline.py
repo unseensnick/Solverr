@@ -154,6 +154,22 @@ def settled_verdict(*, turnstile_is_a_challenge: bool):
     return found
 
 
+def stands_in_front():
+    """Whether the page is one Cloudflare or DDoS-GUARD put in front of the site.
+
+    Narrower than `verdict`, which also counts a site's own page that merely
+    looks like a challenge or carries a widget.
+
+    Driven by `run` or `run_async` below rather than called directly.
+    """
+    if is_challenge_title((yield Look.TITLE, None)):
+        return True
+    for selector in INTERSTITIAL_SELECTORS:
+        if (yield Look.SELECTOR, selector):
+            return True
+    return False
+
+
 def post_delivered(*, found: Verdict):
     """Whether the site itself may have acted on a POST, given the page's verdict.
 
@@ -166,15 +182,9 @@ def post_delivered(*, found: Verdict):
     """
     if found is Verdict.NONE or (yield Look.REDIRECTED, None):
         return True
-    title = yield Look.TITLE, None
     if found is Verdict.DENIED:
-        return not is_cloudflare_block_title(title)
-    if is_challenge_title(title):
-        return False
-    for selector in INTERSTITIAL_SELECTORS:
-        if (yield Look.SELECTOR, selector):
-            return False
-    return True
+        return not is_cloudflare_block_title((yield Look.TITLE, None))
+    return not (yield from stands_in_front())
 
 
 def run(handlers: dict, kernel=None, **kwargs):

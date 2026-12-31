@@ -110,6 +110,19 @@ class PassthroughBodyTest(unittest.TestCase):
             _status, _body, content_type, _solution = passthrough._solve("https://example.tld/doc", "example.tld")
         self.assertEqual(content_type, "application/pdf")
 
+    def test_any_file_is_served_as_its_own_bytes_and_type(self):
+        encoded = base64.b64encode(b"d8:\xff").decode("ascii")
+        with patch.object(flaresolverr_service, 'controller_v1_endpoint',
+                          return_value=_solver_response(encoded, "application/x-bittorrent")):
+            _status, body, content_type, _solution = passthrough._solve("https://example.tld/f", "example.tld")
+        self.assertEqual((body, content_type), (b"d8:\xff", "application/x-bittorrent"))
+
+    def test_a_feed_is_served_as_xml(self):
+        with patch.object(flaresolverr_service, 'controller_v1_endpoint',
+                          return_value=_solver_response("<?xml version='1.0'?><rss/>")):
+            _status, _body, content_type, _solution = passthrough._solve("https://example.tld/f", "example.tld")
+        self.assertEqual(content_type, "application/xml; charset=utf-8")
+
     def test_html_solution_stays_html(self):
         with patch.object(flaresolverr_service, 'controller_v1_endpoint',
                           return_value=_solver_response("<html/>")):

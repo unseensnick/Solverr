@@ -89,7 +89,7 @@ Everything else in the definition (search paths, selectors, categories) stays as
 
 - **`GET` and `HEAD` only.** Request bodies are not passed on. Most indexer definitions only use `GET`.
 - **Static files get an instant `404`.** A path ending in a script, stylesheet, image, font or video extension is never worth starting a browser for. Only the path is checked, so a page whose query string happens to end that way is still fetched.
-- **It uses `DEFAULT_ENGINE`.** A passthrough request cannot choose an engine. That matters for PDFs, which come back as the real file only from the stealth engine (see [PDFs](api.md#pdfs)), so set `DEFAULT_ENGINE=stealth` if the site serves them.
+- **It uses `DEFAULT_ENGINE`.** A passthrough request cannot choose an engine. That matters for PDFs, which come back as the real file only from the stealth engine (see [PDFs](api.md#pdfs)), so set `DEFAULT_ENGINE=stealth` if the site serves them. Feeds are served as XML, and other files under their own type.
 - **It is bound by IP reputation**, like every solve. If a site blocks your IP address, a residential `PROXY_URL` applies to passthrough requests too. See [Why your IP address matters most](how-it-works.md#why-your-ip-address-matters-most).
 - **Each request gets 90 seconds** (`PASSTHROUGH_TIMEOUT_MS`). That stays under the roughly 100 seconds an indexer app waits before it records a failure and backs off from the indexer.
 

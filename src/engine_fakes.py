@@ -13,6 +13,7 @@ import asyncio
 import base64
 import fnmatch
 import json
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from unittest.mock import patch
@@ -114,6 +115,16 @@ class World:
     turns_into: str = ""
     # The site answers with no page: a 204 or a download.
     no_page: bool = False
+    # (content type, bytes) of a document that is not a page. Playwright's browser
+    # saves it as a file unless `is_shown`; Chrome shows it in a page of its own.
+    document: tuple = None
+    is_shown: bool = False
+    # How long the site said a saved one is, when that is not how much it sent.
+    document_length: int = 0
+    # A page of the site's own starts it, so it is not the answer (stealth only).
+    is_started_by_page: bool = False
+    # Which saved files were deleted (stealth only).
+    deleted: list = field(default_factory=list)
     # Headers of a later navigation that never becomes the page (stealth only).
     unshown_headers: dict = None
     # A script on the page then changes the address without loading anything
@@ -298,7 +309,14 @@ class _SeleniumDriver:
 
     def execute_cdp_cmd(self, cmd, params):
         if cmd == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"loaderId": str(len(self._world.navigations))}}}
+            shown_as = self._world.document[0] if self._world.document else "text/html"
+            if shown_as == "application/rss+xml":
+                shown_as = "text/plain"
+            return {"frameTree": {"frame": {"loaderId": str(len(self._world.navigations)),
+                                            "id": "main", "url": self.current_url,
+                                            "mimeType": shown_as}}}
+        if cmd == "Page.getResourceContent":
+            return {"base64Encoded": False, "content": self._world.document[1].decode()}
         if cmd == "Network.setCookie":
             self._world.cookies_set.append(params)
             self._world.order.append("cookies")
@@ -542,6 +560,8 @@ class _PlaywrightPage:
         self._request_handlers = []
         self._failure_handlers = []
         self._shown_handlers = []
+        self._download_handlers = []
+        self._saved = False
         self.world.on_clear = self._show_another_document
         self._serve_form = None
 
@@ -550,7 +570,25 @@ class _PlaywrightPage:
         return self.world.final_url or self.world.url
 
     async def title(self):
-        return self.world.read_title()
+        title = self.world.read_title()
+        if len(self.world.looks) == 3 and self.world.challenged_for:
+            self._save_document()
+        return title
+
+    def _save_document(self):
+        """The browser saves the site's answer, and the page stays as it is."""
+        if self.world.document is None or self.world.is_shown or self._saved:
+            return False
+        self._saved = True
+        answer = _Response(self, url="https://example-site.tld/feed",
+                           headers={"content-type": self.world.document[0],
+                                    "content-length": str(self.world.document_length
+                                                          or len(self.world.document[1]))})
+        for handler in self._response_handlers:
+            handler(answer)
+        for handler in self._download_handlers:
+            handler(_Download(self.world, answer.url))
+        return True
 
     async def content(self):
         if self.world.turns_into == "parsing":
@@ -616,6 +654,9 @@ class _PlaywrightPage:
         if self.world.passed_on:
             for follow in self._request_handlers:
                 follow(_Request(self, redirected_from=_Request(self)))
+        if not self.world.challenged_for and not self.world.is_started_by_page:
+            if self._save_document():
+                raise Exception("Page.goto: Download is starting")
         for handler in self._response_handlers:
             handler(_Response(self))
             # A subresource on the same page: another response, from a frame
@@ -625,6 +666,8 @@ class _PlaywrightPage:
                               headers={"content-type": "text/html", "cf-ray": "iframe"}))
         for shown in self._shown_handlers:
             shown(self.main_frame)
+        if self.world.is_started_by_page:
+            self._save_document()
         if self.world.unanswered:
             for follow in self._request_handlers:
                 follow(_Request(self))
@@ -644,6 +687,8 @@ class _PlaywrightPage:
     async def wait_for_url(self, matches, **_k):
         """The auto-submitting form leaves its own page for the target."""
         assert not matches(form_url(self.world.url))
+        if self._saved:
+            raise TimeoutError  # what the engine's own limit on this wait does
         if not matches(self.url):
             raise Exception("NS_BINDING_ABORTED")  # answered with nothing to show
         self.world.left_form += 1
@@ -694,6 +739,8 @@ class _PlaywrightPage:
             self._failure_handlers.append(handler)
         elif event == "framenavigated":
             self._shown_handlers.append(handler)
+        elif event == "download":
+            self._download_handlers.append(handler)
 
     def remove_listener(self, _event, handler):
         if handler in self._response_handlers:
@@ -765,6 +812,24 @@ class _Response:
         self.frame = page.main_frame if frame is None else frame
         self.url = url or page.url
         self.headers = dict(page.world.response_headers if headers is None else headers)
+        self._document = page.world.document
+
+    async def body(self):
+        return self._document[1]
+
+
+class _Download:
+    def __init__(self, world, url):
+        self.url = url
+        self._world = world
+
+    async def path(self):
+        with tempfile.NamedTemporaryFile(delete=False) as saved:
+            saved.write(self._world.document[1])
+        return saved.name
+
+    async def delete(self):
+        self._world.deleted.append(self.url)
 
 
 class _StealthCtx:
