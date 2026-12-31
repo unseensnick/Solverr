@@ -35,7 +35,11 @@ CHALLENGE_SELECTORS = [
     # Language-independent Cloudflare interstitial markers. The challenge title is
     # localized (e.g. "Vent litt ..." in Norwegian), so title matching alone misses
     # it when the browser locale isn't English; these are present regardless.
-    'script[src*="/cdn-cgi/challenge-platform/"]', '#challenge-form', '#challenge-stage',
+    # Only the scripts under orchestrate/ run a challenge. Ordinary pages load others
+    # from the same directory (scripts/precursor/main.js), and matching those left
+    # both engines waiting for a challenge that was never there.
+    'script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/"]',
+    '#challenge-form', '#challenge-stage',
     # Custom CloudFlare for EbookParadijs, Film-Paleis, MuziekFabriek and Puur-Hollands
     'td.info #js_info',
     # Fairlane / pararius.com
@@ -53,9 +57,8 @@ TURNSTILE_SELECTORS = [
 # Markers for a full-page challenge specifically, used to tell one from a site's
 # own Turnstile widget when both carry the same token input. Deliberately a tight
 # subset of CHALLENGE_SELECTORS rather than the whole list: most of that list is
-# either shared with an embedded widget ('#turnstile-wrapper'), generic enough for
-# an ordinary page to match by accident ('div.vc div.text-box h2' is a shape), or present on solved pages (the
-# challenge-platform beacon). Matching one of those on a page that only holds a
+# generic enough for an ordinary page to match by accident ('div.vc div.text-box h2'
+# is a shape). Matching one of those on a page that only holds a
 # widget would stop the filled token from ever counting as solved, which costs
 # the whole maxTimeout; missing a real interstitial only costs one fast retry on
 # the other engine, so this errs narrow.
@@ -74,9 +77,7 @@ INTERSTITIAL_SELECTORS = [
 # post-solve to tell whether an engine handed back a challenge page instead of
 # real content, so it must be precise: matching a marker forces a fallback or
 # blocks caching. Cloudflare leaves a "/cdn-cgi/challenge-platform/" beacon on
-# solved pages too, so that string is deliberately NOT here (it stays in
-# CHALLENGE_SELECTORS for pre-solve browser detection, where over-matching only
-# costs a redundant solve attempt on an already-clear page). The challenge-form /
+# solved pages too, so that string is deliberately NOT here. The challenge-form /
 # challenge-stage markers keep coverage for interstitials whose title is
 # localized (e.g. "Vent litt ...") and so slips past the title check.
 #
