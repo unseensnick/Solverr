@@ -16,10 +16,14 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Fixes
 
-- **A feed or file behind a Cloudflare challenge is now returned as soon as the challenge clears, instead of failing with HTTP 500 on the stealth engine.**
-- **The Chrome engine now uses Mesa's software graphics driver in the Docker image, which can let it clear challenges it had started to fail.**
+- **RSS feeds and other XML documents no longer fail with HTTP 500 and `Download is starting` on the stealth engine, with or without a Cloudflare challenge in front of them.**
+- **Chrome can again clear Cloudflare challenges it had recently started to fail; the Docker image has all it needs, and an install from source on a machine without a GPU needs the `mesa-vulkan-drivers` package.**
 - **Ordinary pages that load a Cloudflare script are no longer mistaken for a challenge, which made both engines time out on them.**
 - **The passthrough now serves feeds as XML and other files under their own type.**
+
+### Other
+
+- The image is about 195 MB larger on disk, because it now includes a software graphics driver for Chrome.
 
 ## [1.10.0]
 
