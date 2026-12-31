@@ -88,6 +88,11 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     && apt-get update \
     && apt-get install -y --no-install-recommends chromium chromium-common chromium-driver xvfb dumb-init \
         procps curl xauth libatomic1 \
+        # The challenge's verdict scores the WebGL renderer, and a container has
+        # no GPU: without Mesa's Vulkan (lavapipe) Chromium falls back to
+        # SwiftShader, which loses it. The libgl1-mesa-dri dummy above stays,
+        # because the Vulkan ICD does not need the DRI drivers.
+        mesa-vulkan-drivers libvulkan1 \
     && /opt/stealth/bin/playwright install-deps firefox \
     # Remove hardware decoding libraries. After the last install, which would
     # otherwise bring them back.

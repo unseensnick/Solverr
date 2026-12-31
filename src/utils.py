@@ -217,6 +217,16 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
     # has none installed for that first minute, so a request solved inside it
     # already runs without them; this keeps a long-lived session the same.
     options.add_argument('--disable-component-update')
+    # Cloudflare's interstitial scores the WebGL renderer, and a container has no
+    # GPU: left to itself Chromium falls back to SwiftShader, which loses the
+    # verdict (measured 2026-12-31: no gate cleared with it, and none with no
+    # context at all, while Mesa's lavapipe through ANGLE-Vulkan cleared them).
+    # The image ships the Mesa Vulkan ICD this path needs. The stealth engine's
+    # Firefox brings its own stack and needs none of it.
+    options.add_argument('--use-gl=angle')
+    options.add_argument('--use-angle=vulkan')
+    options.add_argument('--enable-features=Vulkan')
+    options.add_argument('--ignore-gpu-blocklist')
 
     # Always set, and shared with the stealth engine, so one request does not
     # change language depending on which engine answered it. Sent as the

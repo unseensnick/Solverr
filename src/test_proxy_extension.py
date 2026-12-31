@@ -173,6 +173,23 @@ class NoProxyTest(unittest.TestCase):
         self.assertFalse([a for a in _launch_flags() if 'webrtc' in a])
 
 
+class SoftwareRendererTest(unittest.TestCase):
+    """The launch names the software renderer the challenge's verdict accepts.
+
+    A container has no GPU: left to itself Chromium falls back to SwiftShader,
+    which lost the verdict on every gate measured on 2026-12-31, while Mesa's
+    lavapipe through ANGLE-Vulkan cleared them. The image ships the Mesa Vulkan
+    ICD the flags name.
+    """
+
+    def test_the_launch_names_the_software_renderer_path(self):
+        seen = _launch_flags()
+        for flag in ("--use-gl=angle", "--use-angle=vulkan",
+                     "--enable-features=Vulkan", "--ignore-gpu-blocklist"):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, seen)
+
+
 class ProxyNameTest(unittest.TestCase):
 
     def test_a_host_the_driver_would_read_as_an_option_is_still_used(self):
