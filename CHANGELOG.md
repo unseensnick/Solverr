@@ -4,6 +4,20 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+### Additions
+
+- **The stealth engine now returns files such as `.zip` and `.gz` instead of failing with `Download is starting`, Base64-encoded in `solution.response` with their type in `solution.contentType`, up to 32 MiB.**
+
+### Changes
+
+- **RSS and Atom feeds and other XML documents now come back as their own XML text on both engines, instead of an HTML page with the XML inside it; a client that unwrapped that page should read `solution.response` directly.**
+
+### Fixes
+
+- **A feed or file behind a Cloudflare challenge is now returned as soon as the challenge clears, instead of failing with HTTP 500 on the stealth engine.**
+- **Ordinary pages that load a Cloudflare script are no longer mistaken for a challenge, which made both engines time out on them.**
+- **The passthrough now serves feeds as XML and other files under their own type.**
+
 ## [1.10.0]
 
 ### Additions

@@ -25,6 +25,8 @@ from engine_fakes import HARNESSES, World
 from engines import chrome_engine
 from postform import form_url
 
+STEALTH = HARNESSES[1]
+FEED = b'<?xml version="1.0"?>\n<rss version="2.0"><channel><title>a &amp; b</title></channel></rss>'
 FORM = form_url("https://example-site.tld/")
 BLOCKED = "Access denied | example-site.tld used Cloudflare to restrict access"
 
@@ -155,6 +157,67 @@ class EngineConformanceTest(unittest.TestCase):
                 result = HARNESSES[1].solve(world)
                 self.assertEqual((result.content_type, result.headers),
                                  (None, world.response_headers))
+
+    # ---- an answer that is not a page --------------------------------------
+
+    def test_a_feed_is_returned_as_the_site_sent_it(self):
+        for harness in HARNESSES:
+            for kind, is_shown in (("application/rss+xml", False), ("application/xml", True)):
+                with self.subTest(engine=harness.name, kind=kind):
+                    result = harness.solve(World(document=(kind, FEED), is_shown=is_shown,
+                                                 response_headers={"content-type": kind}))
+                    self.assertEqual((result.response, result.content_type), (FEED.decode(), None))
+
+    def test_a_file_behind_a_challenge_is_the_answer(self):
+        # The challenge page stays up, because a file never replaces it.
+        for title, selectors in (("Just a moment...", ()), ("Vent litt ...", ("#challenge-form",))):
+            with self.subTest(title=title):
+                result = STEALTH.solve(World(title=title, selectors=frozenset(selectors),
+                                             challenged_for=10 ** 6,
+                                             document=("application/x-bittorrent", b"d8:\xff")))
+                self.assertEqual((result.content_type, base64.b64decode(result.response), result.url),
+                                 ("application/x-bittorrent", b"d8:\xff",
+                                  "https://example-site.tld/feed"))
+
+    def test_only_the_cookies_of_a_file_behind_a_challenge_are_a_clearance(self):
+        result = STEALTH.solve(World(title="Just a moment...", challenged_for=10 ** 6,
+                                     html='<div id="challenge-form">window._cf_chl_opt',
+                                     document=("application/rss+xml", FEED)),
+                               returnOnlyCookies=True)
+        self.assertEqual((result.is_challenged, bool(result.cookies)), (False, True))
+
+    def test_a_file_a_page_of_the_site_starts_is_not_the_answer(self):
+        # With its own widget the page reads as a challenge, and is still the site's.
+        for selectors, challenged_for in (((), 0), (TURNSTILE_SELECTORS, 10 ** 6)):
+            with self.subTest(selectors=selectors):
+                world = World(title="Sign in", clears_to="Sign in", is_started_by_page=True,
+                              selectors=frozenset(selectors), challenged_for=challenged_for, document=("application/zip", b"PK"))
+                self.assertEqual(STEALTH.solve(world, timeout=5).response, world.html)
+
+    def test_a_file_sent_before_the_caller_s_cookies_were_set_is_not_the_answer(self):
+        world = World(document=("application/zip", b"PK"))
+        # The browser shows a page the second time.
+        result = STEALTH.solve(world, cookies=[{"name": "a", "value": "1"}])
+        self.assertEqual(result.response, world.html)
+
+    def test_a_session_is_left_on_no_page_and_with_no_file(self):
+        world = World(title="Just a moment...", challenged_for=10 ** 6,
+                      document=("application/zip", b"PK"))
+        STEALTH.solve(world)
+        self.assertEqual((world.left_page, world.deleted), (True, ["https://example-site.tld/feed"]))
+
+    def test_a_file_over_the_limit_fails_the_request(self):
+        with patch("documents.MAX_FILE_BYTES", 1), self.assertRaisesRegex(Exception, "over the limit"):
+            STEALTH.solve(World(document=("application/zip", b"PK")))
+
+    def test_a_file_that_broke_off_is_not_an_answer(self):
+        with self.assertRaisesRegex(Exception, "broke off after 2 of 9000 bytes"):
+            STEALTH.solve(World(document=("application/zip", b"PK"), document_length=9000))
+
+    def test_a_post_answered_with_a_file_returns_it(self):
+        world = World(document=("application/zip", b"PK"), final_url=FORM)
+        result = STEALTH.solve(world, method="POST", postData="a=1")
+        self.assertEqual((base64.b64decode(result.response), STEALTH.request.post_sent), (b"PK", True))
 
     def test_a_rewritten_address_is_not_the_answer_to_a_post(self):
         with self.assertRaises(Exception):

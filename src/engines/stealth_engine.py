@@ -28,6 +28,7 @@ from playwright_captcha import CaptchaType, ClickSolver, FrameworkType, TwoCaptc
 import assembly
 import budget
 import config
+import documents
 import geo
 import paid_captcha
 import pipeline
@@ -58,10 +59,6 @@ _NO_PAGE_SECONDS = 2.0
 # patterns (_MEDIA_BLOCK_URLS there), and both spell out the same three kinds:
 # one request option cannot mean different things on the two engines.
 _BLOCKED_RESOURCE_TYPES = ("image", "stylesheet", "font")
-
-# A returned document is base64-encoded on top of the raw bytes and copied again
-# by the JSON response, so cap what we are willing to pull into memory.
-_MAX_PDF_BYTES = 32 * 1024 * 1024
 
 # The Turnstile widget renders in an iframe served from this host, and its
 # checkbox sits at the left edge, vertically centered, in the standard 300x65
@@ -133,6 +130,8 @@ _RELOAD_ROOM_SECONDS = 8
 _NEVER_CONNECTED = ("NS_ERROR_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_HOST",
                     "NS_ERROR_PROXY_CONNECTION_REFUSED", "NS_ERROR_UNKNOWN_PROXY_HOST")
 _INTERRUPTED = ("interrupted by another navigation", "NS_BINDING_ABORTED")
+# How a goto fails when the answer is one the browser saves instead of showing.
+_SAVED_AS_FILE = "Download is starting"
 
 # Only Firefox's own network error page links this stylesheet.
 _ERROR_PAGE_SELECTOR = 'link[href="chrome://global/skin/aboutNetError.css"]'
@@ -158,8 +157,7 @@ _PLAYWRIGHT_COOKIE_KEYS = ("name", "value", "url", "domain", "path", "expires",
 
 
 def _is_pdf(response) -> bool:
-    media_type = response.headers.get("content-type", "").split(";", 1)[0]
-    return media_type.strip().lower() == "application/pdf"
+    return documents.media_type(response.headers.get("content-type")) == "application/pdf"
 
 
 def _to_client_cookies(cookies: list) -> list:
@@ -247,6 +245,34 @@ def _user_agent_from(main_response) -> str:
     except Exception:
         logging.debug("could not read the user agent off the navigation request", exc_info=True)
         return ""
+
+
+async def _xml_source(response) -> Optional[str]:
+    """The XML document a page shows, as the site sent it, or None for any other.
+
+    Read off the page, a feed has lost its root element and its declaration.
+    """
+    if response is None:
+        return None
+    try:
+        content_type = response.headers.get("content-type")
+        if not documents.may_be_xml(content_type):
+            return None
+        text = documents.decode(await response.body(), content_type)
+        return text if documents.is_xml(content_type, text) else None
+    except Exception:
+        logging.debug("could not read the document's source", exc_info=True)
+        return None
+
+
+async def _delete(downloads: list) -> None:
+    """Delete what the browser saved, which a session would otherwise keep."""
+    try:
+        async with asyncio.timeout(_LEAVE_SECONDS):
+            for download in downloads:
+                await download.delete()
+    except Exception:
+        logging.debug("could not delete a saved file", exc_info=True)
 
 
 class StealthContext:
@@ -526,6 +552,15 @@ class StealthEngine(Engine):
         arrived = None
         # How many pages have been shown.
         shown = 0
+        # The browser saves some answers, a feed or an archive, instead of
+        # showing them, and the page before stays up. The last one saved, as
+        # (download, its response, how many pages had been shown by then).
+        saved = None
+        # That, once it is known to be the site's answer and not something a
+        # page of the site's own started.
+        file = None
+        # Everything saved, to be deleted.
+        downloads = []
         # The form's request, while the browser has not shown an answer to it.
         unanswered = None
         # The form's own request, and why the browser could not even connect.
@@ -604,11 +639,20 @@ class StealthEngine(Engine):
                 # The event also comes when a script only rewrites the address,
                 # so it has to match a response that was not shown yet.
                 if frame is target.main_frame and arrived is not main_response \
+                        and not (saved and arrived is saved[1]) \
                         and urldefrag(target.url).url == urldefrag(arrived.url).url:
                     main_response, unanswered = arrived, None
                     shown += 1
 
+            def note_download(download):
+                nonlocal saved
+                downloads.append(download)
+                if arrived is not None \
+                        and urldefrag(download.url).url == urldefrag(arrived.url).url:
+                    saved = (download, arrived, shown)
+
             handlers = {"response": remember_main_response, "request": follow_form,
+                        "download": note_download,
                         "framenavigated": note_shown, "requestfailed": note_failure,
                         "crash": note_crash}
             for event, handler in handlers.items():
@@ -620,7 +664,7 @@ class StealthEngine(Engine):
                 await target.goto(address, wait_until="domcontentloaded", timeout=_FORM_LOAD_MS)
             except Exception as e:
                 # The answer may arrive before the form page has finished loading.
-                if any(sign in str(e) for sign in _INTERRUPTED):
+                if any(sign in str(e) for sign in (*_INTERRUPTED, _SAVED_AS_FILE)):
                     return
                 if not address.startswith("data:"):
                     raise
@@ -647,8 +691,9 @@ class StealthEngine(Engine):
             def downloaded(_download):
                 give_up()
 
-            nonlocal is_first_use
+            nonlocal is_first_use, saved, file
             served = False
+            shown_before, saved, file = shown, None, None
 
             async def serve_form(route):
                 nonlocal served
@@ -692,7 +737,10 @@ class StealthEngine(Engine):
                     await target.wait_for_url(lambda url: not is_form_page(url),
                                               wait_until="commit", timeout=0)
             except TimeoutError:
-                require_an_answer(method, target.url)
+                if saved and saved[2] == shown_before:
+                    file = saved
+                else:
+                    require_an_answer(method, target.url)
             finally:
                 if no_connection:
                     req.post_sent = False
@@ -702,17 +750,46 @@ class StealthEngine(Engine):
             if no_connection:
                 raise Exception(f"Navigation failed: {no_connection}")
 
+        async def has_arrived(target, address, **wait):
+            """Go to `address`. False when that loaded nothing."""
+            nonlocal saved, file
+            shown_before, saved, file = shown, None, None
+            try:
+                return await target.goto(address, **wait) is not None
+            except Exception as e:
+                if _SAVED_AS_FILE not in str(e) or saved is None:
+                    raise
+            # A page that came first may have started it: that page is looked at.
+            if saved[2] == shown_before:
+                file = saved
+            return True
+
+        async def is_file():
+            """Whether what stood behind the challenge was a file.
+
+            Nothing on the page says so: a challenge that let the browser through
+            to one stays up as if it had not cleared.
+            """
+            nonlocal file
+            candidate = saved
+            if file is None and candidate and candidate[2] == shown \
+                    and await self._past_navigation(lambda: pipeline.run_async(
+                        _looks(page), kernel=pipeline.stands_in_front)) \
+                    and candidate[2] == shown:
+                file = candidate
+            return file is not None
+
         async def get(target, address, **wait):
             # timeout=0 defers to the outer asyncio.wait_for(maxTimeout) hard cap,
             # except that a site that never loads must not use up waitInSeconds.
             left = budget.solve_deadline(started, timeout, budget.wait_seconds(req)) \
                 - asyncio.get_running_loop().time()
             wait["timeout"] = max(1000, left * 1000) if budget.wait_seconds(req) else 0
-            if await target.goto(address, **wait) is None and "#" in address:
+            if not await has_arrived(target, address, **wait) and "#" in address:
                 # Already on this address, so the browser only scrolled. Not a
                 # reload: that repeats the POST an earlier request left there.
                 await target.goto("about:blank")
-                await target.goto(address, **wait)
+                await has_arrived(target, address, **wait)
 
         async def navigate(target, wait_until="domcontentloaded"):
             # wait_until="domcontentloaded" avoids hanging on the full "load" event,
@@ -828,6 +905,8 @@ class StealthEngine(Engine):
                     # The old page cleared just as it was being replaced.
                     if not any(sign in str(e) for sign in _INTERRUPTED):
                         raise
+                if file is not None:
+                    return
                 # A document with nothing in it yet reads as a cleared challenge.
                 while not await self._is_interstitial(page):
                     try:
@@ -888,8 +967,10 @@ class StealthEngine(Engine):
             if utils.get_config_log_html():
                 logging.debug(f"Response HTML:\n{await page.content()}")
 
-            kind, is_turnstile = await self._detect_settled(
-                page, kernel=pipeline.settled_verdict)
+            kind, is_turnstile = "none", False
+            if file is None:
+                kind, is_turnstile = await self._detect_settled(
+                    page, kernel=pipeline.settled_verdict)
 
             await note_delivery({"denied": pipeline.Verdict.DENIED,
                                  "challenge": pipeline.Verdict.CHALLENGE,
@@ -924,7 +1005,8 @@ class StealthEngine(Engine):
                 # needs the solver's init scripts. Only the paid escalation below
                 # does, and it moves to the throwaway page for them.
                 try:
-                    solved = await self._wait_until_cleared(page, deadline, reload)
+                    solved = await self._wait_until_cleared(
+                        page, deadline, reload, is_file)
                 except pipeline.Blocked:
                     # It stands where the challenge did, in front of the site.
                     await note_delivery(pipeline.Verdict.DENIED)
@@ -938,8 +1020,10 @@ class StealthEngine(Engine):
                     logging.info("Escalating to paid CAPTCHA API solver (%s)...",
                                  config.captcha_provider())
                     await open_click_page()
-                    await self._api_solve(page, captcha_type, ctx.proxy_config)
-                    solved = (await self._detect_settled(page))[0] != "challenge"
+                    if file is None:
+                        await self._api_solve(page, captcha_type, ctx.proxy_config)
+                    solved = await is_file() \
+                        or (await self._detect_settled(page))[0] != "challenge"
                     await note_delivery(pipeline.Verdict.NONE if solved
                                     else pipeline.Verdict.CHALLENGE)
 
@@ -959,7 +1043,7 @@ class StealthEngine(Engine):
                 # deadline overran the share and turned a late clear into a
                 # timeout error instead of the page it had just reached.
                 loop = asyncio.get_running_loop()
-                for state in ("domcontentloaded", "networkidle"):
+                for state in ("domcontentloaded", "networkidle") if file is None else ():
                     left_ms = int((deadline - loop.time()) * 1000)
                     if left_ms <= 0:
                         logging.debug("no budget left to let the %s state settle", state)
@@ -971,14 +1055,31 @@ class StealthEngine(Engine):
                 message = "Challenge solved!" if solved else "The Turnstile widget was not solved"
                 logging.info(message)
             else:
-                if method == "POST":
+                if method == "POST" and file is None:
                     # navigate() stops waiting early because a challenge page can
                     # hold this state back; the site's own page is waited for.
                     await page.wait_for_load_state("domcontentloaded", timeout=0)
                 logging.info("Challenge not detected!")
                 message = "Challenge not detected!"
 
+            content = None
+            if file is not None:
+                download, main_response, _ = file
+                # What the site was asked for has been answered, by this.
+                unanswered = held_by = None
+                if not req.returnOnlyCookies:
+                    left = budget.solve_deadline(started, timeout, budget.wait_seconds(req)) \
+                        - asyncio.get_running_loop().time()
+                    content = await self._read_file(download, main_response, left)
+                # The challenge is still up, and would go on working in a session.
+                await abandon(page)
+
+            def address():
+                return page.url if file is None else main_response.url
+
             async def check():
+                if file is not None:
+                    return
                 await self._raise_on_error_page(page)
                 require_an_answer(method, page.url)
                 await self._past_navigation(
@@ -1006,16 +1107,18 @@ class StealthEngine(Engine):
             async def token():
                 # Parity with the Chrome engine: return the Turnstile token when
                 # a standalone widget is present.
-                return await self._turnstile_token(page) if is_turnstile else None
+                return await self._turnstile_token(page) if is_turnstile and file is None else None
 
             async def body():
+                if file is not None:
+                    return content or ("", None)
                 # Firefox opens a PDF in its viewer, so page.content() would hand
                 # back the viewer rather than the file. This is the one read where
                 # the two engines genuinely differ in what they can produce.
                 pdf = None if req.returnOnlyCookies else await self._pdf_body(page, main_response)
                 if pdf is not None:
                     return pdf, "application/pdf"
-                return await page.content(), None
+                return await _xml_source(main_response) or await page.content(), None
 
             async def cookies():
                 # Scoped to the page, not the whole context. A context outlives
@@ -1024,7 +1127,7 @@ class StealthEngine(Engine):
                 # returned cookies by name with no domain check. The Chrome
                 # engine reports the active document's cookies only, which is
                 # what this matches.
-                return _to_client_cookies(await ctx.context.cookies(page.url))
+                return _to_client_cookies(await ctx.context.cookies(address()))
 
             async def headers():
                 # Already tracked for PDF detection, so this costs nothing extra
@@ -1044,7 +1147,7 @@ class StealthEngine(Engine):
             # Order and field rules live in assembly.py, shared with the Chrome
             # engine. Only the reads below are this engine's.
             return await assembly.run_async(req, message, {
-                assembly.Read.URL: lambda: _value(page.url),
+                assembly.Read.URL: lambda: _value(address()),
                 assembly.Read.USER_AGENT: user_agent,
                 assembly.Read.TOKEN: token,
                 assembly.Read.HEADERS: headers,
@@ -1070,6 +1173,7 @@ class StealthEngine(Engine):
                             await target.unroute("**/*", block_handler)
                         except Exception:
                             logging.debug("unroute failed", exc_info=True)
+                await _delete(downloads)
                 if click is not None:
                     try:
                         if click[1] is not None:
@@ -1102,11 +1206,42 @@ class StealthEngine(Engine):
             data = await self._refetch_pdf(page, main_response)
         if data is None:
             return None
-        if len(data) > _MAX_PDF_BYTES:
+        if len(data) > documents.MAX_FILE_BYTES:
             logging.warning("PDF is %d bytes, past the %d byte cap; returning the viewer page instead",
-                            len(data), _MAX_PDF_BYTES)
+                            len(data), documents.MAX_FILE_BYTES)
             return None
         return base64.b64encode(data).decode("ascii")
+
+    async def _read_file(self, download, response, seconds) -> Tuple[str, Optional[str]]:
+        """What the browser saved, as (response, contentType).
+
+        Read from the browser's own copy: the response lets go of a body over
+        10 MB (measured), and this library cannot ask for one again.
+        """
+        def refuse_over_limit(size):
+            if size > documents.MAX_FILE_BYTES:
+                raise Exception(f"The site answered with a file of {size} bytes, "
+                                f"over the limit of {documents.MAX_FILE_BYTES}")
+
+        promised = response.headers.get("content-length", "")
+        promised = int(promised) if promised.isdigit() else None
+        refuse_over_limit(promised or 0)
+        try:
+            path = await asyncio.wait_for(download.path(), max(1.0, seconds))
+        except TimeoutError:
+            raise Exception("The file the site answered with did not finish downloading") from None
+
+        def read():
+            size = os.path.getsize(path)
+            refuse_over_limit(size)
+            if promised not in (None, size) and "content-encoding" not in response.headers:
+                # Firefox reports a transfer that broke off as finished.
+                raise Exception(f"The file the site answered with broke off after {size} "
+                                f"of {promised} bytes")
+            with open(path, "rb") as saved_copy:
+                return documents.from_file(saved_copy.read(), response.headers.get("content-type"))
+
+        return await asyncio.to_thread(read)
 
     async def _refetch_pdf(self, page, main_response) -> Optional[bytes]:
         """Re-download the PDF through the page's request context, or None.
@@ -1129,14 +1264,15 @@ class StealthEngine(Engine):
                             str(e).split("\nCall log:")[0].strip())
         return None
 
-    async def _wait_until_cleared(self, page, deadline, reload=None) -> bool:
+    async def _wait_until_cleared(self, page, deadline, reload=None, is_file=None) -> bool:
         """Wait for the Cloudflare challenge to clear, up to ``deadline``.
 
         Non-interactive interstitials solve themselves after a few seconds of JS,
         so for those this just polls for the challenge to disappear. An interactive
         Turnstile needs a click, so its checkbox is clicked and re-clicked while it
         stays unsolved. A full-page challenge that does neither is loaded again
-        through ``reload``, which takes the deadline. The paid escalation does not
+        through ``reload``, which takes the deadline. One whose site answers with
+        a file stays up, which is what ``is_file`` tells. The paid escalation does not
         come through here: it runs playwright-captcha on its own throwaway page.
         """
         loop = asyncio.get_running_loop()
@@ -1144,6 +1280,8 @@ class StealthEngine(Engine):
         patience = _STUCK_SECONDS
         reload_at = loop.time() + patience
         while True:
+            if is_file is not None and await is_file():
+                return True
             # Both readings, every pass. A checkbox Cloudflare injects after the
             # first look used to go unclicked for the whole wait, because whether
             # there was one to click was decided once, before this loop began.

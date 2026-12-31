@@ -315,7 +315,7 @@ class PaidEscalationBudget(unittest.TestCase):
         def fake_deadline(_started, _timeout, _wait=0):
             return asyncio.get_running_loop().time() + room
 
-        async def fake_wait(_self, _page, deadline, _reload):
+        async def fake_wait(_self, _page, deadline, *_):
             seen.append(round(deadline - asyncio.get_running_loop().time(), 1))
             return True
 

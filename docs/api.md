@@ -73,12 +73,12 @@ An example response, shortened:
 }
 ```
 
-- **`solution.response`** is the page's HTML.
+- **`solution.response`** is the page's HTML, or a [feed or file](#feeds-and-files) when that is what the site answered with.
 - **`solution.cookies`** are the browser's cookies for the page.
 - **`solution.userAgent`** is the browser's user agent. If you reuse the cookies in your own requests, send this user agent with them. Cloudflare challenges again when the user agent and `cf_clearance` do not match.
 - **`solution.headers`** is empty unless `RESPONSE_HEADERS=true`, which fills it on both engines or neither. Empty is what FlareSolverr returns, so it is the default.
 - **`solution.turnstile_token`** is the token the page's own Turnstile widget holds when the page is read. Both engines wait up to a few seconds for a widget that fills its token by itself. A widget that needs its checkbox pressed is pressed by the Camoufox engine on its own, and by the Chrome engine only when the request sends `tabs_till_verify`. Without it, such a widget costs Chrome up to 5 seconds of waiting before the page comes back without a token. The Camoufox engine keeps trying until its share of `maxTimeout` is nearly used up, and then returns the page without one.
-- **`solution.contentType`** appears only when the stealth engine returns a PDF. See [PDFs](#pdfs).
+- **`solution.contentType`** appears only when `solution.response` is a file in Base64. See [Feeds and files](#feeds-and-files).
 
 ### Turnstile checkboxes
 
@@ -89,6 +89,13 @@ To find the right number, send the same request with `1`, then `2`, `3` and so o
 Solverr waits up to 5 seconds for a widget that appears after the page loads, so a page with no widget at all costs that long before the request carries on without a token. It stops pressing in time to still return the page if the checkbox never gives a token.
 
 The stealth engine finds Turnstile checkboxes by itself and does not need this. It says so in the log when a request sends a count it will not use.
+
+### Feeds and files
+
+- **An RSS or Atom feed, or any other XML document,** comes back as its own text in `solution.response`, on both engines and without a `contentType`.
+- **A file the browser downloads instead of showing,** such as a `.zip` or a `.gz`, comes back Base64-encoded, with its type in `solution.contentType`. Only the stealth engine can do this. A request that names no engine moves on to it by itself, and `"engine": "stealth"` saves the Chrome attempt. A file sent as `text/html`, or without a type, is reported as `application/octet-stream`.
+- A file over 32 MiB, or one that breaks off partway, fails the request.
+- JSON and plain text come back inside the small HTML page the browser shows them in, as FlareSolverr returns them. So does an image.
 
 ### PDFs
 

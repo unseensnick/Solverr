@@ -107,7 +107,7 @@ work gets mis-planned.
 | Surface | Depth | What is shared | Status |
 |---|---|---|---|
 | Request boundary | Full takeover | Parsing, typing and validation of every `/v1` parameter | **Done**, `validate_request_types` |
-| Result assembly | Full takeover | `assembly.py`: the read order and every field rule | **Done** |
+| Result assembly | Full takeover | `assembly.py`: the read order and every field rule. `documents.py`: what an answer that is not a page becomes | **Done** |
 | Solve orchestration | Takeover of orchestration | The page verdict and the navigation order (`pipeline.py`), the solve deadline (`budget.py`). The even split and the fallback were already single-sourced in `_resolve_challenge` | **Done** |
 | Challenge clearing | Engine only, by mechanism | Nothing. Declined, see Ownership | Standing decline |
 | Sessions | Takeover | One `SessionStore` per engine, one implementation (`sessions.py`). No `SessionRef`: see the record | **Done** |
