@@ -4,6 +4,8 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ## [Unreleased]
 
+## [1.11.0]
+
 ### Additions
 
 - **The stealth engine now returns files such as `.zip` and `.gz` instead of failing with `Download is starting`, Base64-encoded in `solution.response` with their type in `solution.contentType`, up to 32 MiB.**
