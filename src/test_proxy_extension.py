@@ -182,7 +182,8 @@ class SoftwareRendererTest(unittest.TestCase):
     """
 
     FLAGS = {"--use-gl=angle", "--use-angle=vulkan",
-             "--enable-features=Vulkan", "--ignore-gpu-blocklist"}
+             "--enable-features=Vulkan", "--ignore-gpu-blocklist",
+             "--disable-gpu-compositing"}
 
     def _flags_with(self, *driver_files):
         with tempfile.TemporaryDirectory() as drivers:

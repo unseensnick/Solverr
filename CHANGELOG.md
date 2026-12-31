@@ -13,8 +13,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Changes
 
 - **RSS and Atom feeds and other XML documents now come back as their own XML text on both engines, instead of an HTML page with the XML inside it; a client that unwrapped that page should read `solution.response` directly.**
-- **Chrome screenshots now show Chinese, Japanese, Korean, Thai, Hindi and most emoji as empty boxes, because the image no longer includes those fonts; use `engine: "stealth"` for screenshots of such pages.**
-- **Chrome uses more CPU on animated pages than before, about five times as much in one test.**
+- **Chrome screenshots now use DejaVu fonts instead of Arial-like ones, so text is a little wider, and Hindi looks rougher; `engine: "stealth"` is not affected.**
 
 ### Fixes
 
@@ -25,7 +24,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 
 ### Other
 
-- The image is about 195 MB larger on disk, because it now includes a software graphics driver for Chrome.
+- The image is about 200 MB larger on disk, because it now includes a software graphics driver for Chrome.
 
 ## [1.10.0]
 

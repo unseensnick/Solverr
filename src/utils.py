@@ -236,6 +236,10 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
         options.add_argument('--use-angle=vulkan')
         options.add_argument('--enable-features=Vulkan')
         options.add_argument('--ignore-gpu-blocklist')
+        # WebGL alone needs the driver. Without this the CPU also draws every
+        # page animation through it: 0.58 of a core for one spinner against 0.06,
+        # for as long as a session keeps the page open.
+        options.add_argument('--disable-gpu-compositing')
 
     # Always set, and shared with the stealth engine, so one request does not
     # change language depending on which engine answered it. Sent as the

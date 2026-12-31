@@ -97,15 +97,13 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
         # libegl1 and libgles2 were in the image that measurement used. Chromium
         # starts and picks lavapipe without them, so they are not what enables it.
         mesa-vulkan-drivers libvulkan1 libegl1 libgles2 libxext6 libx11-xcb1 \
-        # The fonts stay DejaVu-only on purpose: chromium's recommends pull in
-        # Liberation and the rest, and the verdict loses with an Arial-metric
-        # family present, so the chromium line above keeps its recommends off.
+        # Its recommends stay off for the fonts too: they include Liberation.
     && /opt/stealth/bin/playwright install-deps firefox \
-    # playwright install-deps pulls the font recommends back in, so they go
-    # again. The cost: Chrome draws Chinese, Japanese, Korean, Thai, Hindi and
-    # most emoji as empty boxes. The stealth browser brings fonts of its own.
-    && apt-get purge -y fonts-liberation fonts-freefont-ttf fonts-ipafont-gothic \
-        fonts-noto-color-emoji fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei \
+    # playwright install-deps brings Liberation and FreeFont, which draw Arial and
+    # Helvetica in Chrome, and with them the verdict was lost 8 of 8 where it was
+    # won 8 of 8 without (2026-12-31). Its other fonts stay: they made no
+    # difference, and Chrome needs them for Asian scripts and emoji.
+    && apt-get purge -y fonts-liberation fonts-freefont-ttf \
     # Remove hardware decoding libraries. After the last install, which would
     # otherwise bring them back.
     && rm -f /usr/lib/x86_64-linux-gnu/libmfxhw* \
