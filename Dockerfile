@@ -88,12 +88,24 @@ RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
     && apt-get update \
     && apt-get install -y --no-install-recommends chromium chromium-common chromium-driver xvfb dumb-init \
         procps curl xauth libatomic1 \
-        # The challenge's verdict scores the WebGL renderer, and a container has
-        # no GPU: without Mesa's Vulkan (lavapipe) Chromium falls back to
-        # SwiftShader, which loses it. The libgl1-mesa-dri dummy above stays,
-        # because the Vulkan ICD does not need the DRI drivers.
-        mesa-vulkan-drivers libvulkan1 \
+        # The interstitial's verdict scores what the page can see about the GL
+        # stack and the fonts, and two package choices lose it (measured
+        # 2026-12-31: same browser, same flags, one variable at a time). A
+        # container has no GPU, so without Mesa's Vulkan (lavapipe) Chromium
+        # falls back to SwiftShader, which loses it; the libgl1-mesa-dri dummy
+        # above stays, because the Vulkan ICD does not need the DRI drivers.
+        # libEGL and libGLES carry Chromium's GL init, which a --no-install-
+        # recommends chromium does not pull in and which the binary links.
+        mesa-vulkan-drivers libvulkan1 libegl1 libgles2 libxext6 libx11-xcb1 \
+        # The fonts stay DejaVu-only on purpose: chromium's recommends pull in
+        # Liberation and the rest, and the verdict loses with an Arial-metric
+        # family present, so the chromium line above keeps its recommends off.
     && /opt/stealth/bin/playwright install-deps firefox \
+    # playwright install-deps pulls the font recommends back in, and the
+    # verdict loses with an Arial-metric family present, so the image keeps
+    # the DejaVu-only set a no-recommends chromium leaves behind.
+    && apt-get purge -y fonts-liberation fonts-freefont-ttf fonts-ipafont-gothic \
+        fonts-noto-color-emoji fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei \
     # Remove hardware decoding libraries. After the last install, which would
     # otherwise bring them back.
     && rm -f /usr/lib/x86_64-linux-gnu/libmfxhw* \

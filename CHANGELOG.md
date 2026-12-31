@@ -15,7 +15,7 @@ Solverr follows its own [Semantic Versioning](https://semver.org/), starting at 
 ### Fixes
 
 - **A feed or file behind a Cloudflare challenge is now returned as soon as the challenge clears, instead of failing with HTTP 500 on the stealth engine.**
-- **Gated sites clear on the Chrome engine again in a container with no GPU.** The image ships Mesa's software Vulkan driver and Chrome launches with the flags that select it: the renderer the challenge's verdict accepts is the one a container can reach, and SwiftShader or a missing WebGL context lost it.
+- **Gated sites clear on the Chrome engine again in a container with no GPU.** The image ships Mesa's software Vulkan driver, the EGL libraries the browser links and the DejaVu-only font set the verdict accepts; SwiftShader, a missing context or an Arial-metric family each lost it.
 - **Ordinary pages that load a Cloudflare script are no longer mistaken for a challenge, which made both engines time out on them.**
 - **The passthrough now serves feeds as XML and other files under their own type.**
 
